@@ -1,0 +1,665 @@
+@page "/testing"
+@using RAGAdminPanel.Services
+@using RAGAdminPanel.Configuration
+@using Microsoft.Extensions.Options
+@inject IEmbeddingService EmbeddingService
+@inject ISemanticSearchService SemanticSearch
+@inject IRAGService RAG
+@inject ISnackbar Snackbar
+@inject ILogger<Testing> Logger
+@inject IOptions<RAGConfiguration> RAGConfig
+
+<PageTitle>Testowanie</PageTitle>
+
+<MudText Typo="Typo.h3" GutterBottom="true">
+    <MudIcon Icon="Icons.Material.Filled.Science" /> Testowanie Systemu RAG
+</MudText>
+<MudText Typo="Typo.subtitle1" Class="mb-4">
+    Kompleksowe testowanie funkcjonalności RAG: embeddingi, wyszukiwanie, generowanie odpowiedzi
+</MudText>
+
+<MudGrid>
+    <MudItem xs="12" md="6">
+        <MudPaper Class="pa-4" Elevation="4">
+            <MudText Typo="Typo.h6" GutterBottom="true">
+                <MudIcon Icon="Icons.Material.Filled.Psychology" /> Test Embeddingów
+            </MudText>
+            
+            <MudTextField @bind-Value="_embeddingTestText"
+                         
+                         Immediate="true"
+                         Label="Tekst do embedowania" 
+                         Variant="Variant.Outlined" 
+                         Lines="4"
+                         FullWidth="true"
+                         Class="mb-3"
+                         Placeholder="Wpisz dowolny tekst do przetestowania embeddingu..." />
+            
+            <MudButton Variant="Variant.Filled" 
+                      Color="Color.Primary" 
+                      StartIcon="Icons.Material.Filled.Transform"
+                      OnClick="TestEmbedding"
+                      FullWidth="true">
+                @if (_isTestingEmbedding)
+                {
+                    <MudProgressCircular Size="Size.Small" Indeterminate="true" Class="mr-2" />
+                    <MudText>Generowanie...</MudText>
+                }
+                else
+                {
+                    <MudText>Wygeneruj Embedding</MudText>
+                }
+            </MudButton>
+            
+            @if (_embeddingResult.HasValue)
+            {
+                <MudAlert Severity="Severity.Success" Class="mt-3">
+                    <strong>Sukces!</strong> Wygenerowano embedding o wymiarach: @_embeddingResult.Value.Span.Length
+                    <br><small>Pierwsze 5 wartości: @string.Join(", ", _embeddingResult.Value.Span.ToArray().Take(5).Select(x => x.ToString("F4")))</small>
+                </MudAlert>
+                
+                <MudExpansionPanels Class="mt-2">
+                    <MudExpansionPanel Text="Zobacz pełny wektor">
+                        <MudText Typo="Typo.body2" Style="font-family: monospace; max-height: 200px; overflow-y: auto;">
+                            [@string.Join(", ", _embeddingResult.Value.Span.ToArray().Select(x => x.ToString("F6")))]
+                        </MudText>
+                    </MudExpansionPanel>
+                </MudExpansionPanels>
+            }
+            
+            @if (!string.IsNullOrEmpty(_embeddingError))
+            {
+                <MudAlert Severity="Severity.Error" Class="mt-3">
+                    <strong>Błąd:</strong> @_embeddingError
+                </MudAlert>
+            }
+        </MudPaper>
+    </MudItem>
+
+    <MudItem xs="12" md="6">
+        <MudPaper Class="pa-4" Elevation="4">
+            <MudText Typo="Typo.h6" GutterBottom="true">
+                <MudIcon Icon="Icons.Material.Filled.Compare" /> Test Podobieństwa
+            </MudText>
+            
+            <MudTextField @bind-Value="_similarityText1"
+                         
+                         Immediate="true"
+                         Label="Pierwszy tekst" 
+                         Variant="Variant.Outlined" 
+                         Lines="2"
+                         FullWidth="true"
+                         Class="mb-3"
+                         Placeholder="Tekst nr 1..." />
+                         
+            <MudTextField @bind-Value="_similarityText2"
+                         
+                         Immediate="true"
+                         Label="Drugi tekst" 
+                         Variant="Variant.Outlined" 
+                         Lines="2"
+                         FullWidth="true"
+                         Class="mb-3"
+                         Placeholder="Tekst nr 2..." />
+            
+            <MudButton Variant="Variant.Filled" 
+                      Color="Color.Secondary" 
+                      StartIcon="Icons.Material.Filled.Functions"
+                      OnClick="TestSimilarity"
+                      FullWidth="true">
+                @if (_isTestingSimilarity)
+                {
+                    <MudProgressCircular Size="Size.Small" Indeterminate="true" Class="mr-2" />
+                    <MudText>Obliczanie...</MudText>
+                }
+                else
+                {
+                    <MudText>Oblicz Podobieństwo</MudText>
+                }
+            </MudButton>
+            
+            @if (_similarityResult.HasValue)
+            {
+                <MudAlert Severity="@GetSimilarityAlertSeverity(_similarityResult.Value)" Class="mt-3">
+                    <strong>Podobieństwo cosinusowe:</strong> @_similarityResult.Value.ToString("F4")
+                    <br><small>Interpretacja: @GetSimilarityInterpretation(_similarityResult.Value)</small>
+                </MudAlert>
+                
+                <MudProgressLinear Value="@(_similarityResult.Value * 100)" 
+                                  Color="@GetSimilarityColor(_similarityResult.Value)" 
+                                  Class="mt-2" />
+            }
+        </MudPaper>
+    </MudItem>
+</MudGrid>
+
+<MudPaper Class="pa-4 mt-4" Elevation="4">
+    <MudText Typo="Typo.h6" GutterBottom="true">
+        <MudIcon Icon="Icons.Material.Filled.QuestionAnswer" /> Test Kompletnego RAG
+    </MudText>
+    
+    <MudGrid>
+        <MudItem xs="12" md="12">
+            <MudStack Row Spacing="2" Class="mb-3">
+                <MudSelect @bind-Value="_rerankingStrategy" Label="Strategia rerankingu" Variant="Variant.Outlined" Style="min-width: 220px">
+                    <MudSelectItem Value="@RerankingStrategy.Semantic">Semantic</MudSelectItem>
+                    <MudSelectItem Value="@RerankingStrategy.LLM">LLM</MudSelectItem>
+                    <MudSelectItem Value="@RerankingStrategy.Cohere">Cohere</MudSelectItem>
+                    <MudSelectItem Value="@RerankingStrategy.Popularity">Popularity</MudSelectItem>
+                    <MudSelectItem Value="@RerankingStrategy.Recency">Recency</MudSelectItem>
+                    <MudSelectItem Value="@RerankingStrategy.Combined">Combined</MudSelectItem>
+                </MudSelect>
+                <MudSlider @bind-Value="_similarityThresholdRag" Min="0.1" Max="1.0" Step="0.05">
+                    Próg podobieństwa: @_similarityThresholdRag.ToString("F2")
+                </MudSlider>
+                <MudNumericField @bind-Value="_maxDocsRag" Label="Maks. dokumentów" Min="1" Max="50" />
+            </MudStack>
+        </MudItem>
+        
+        <MudItem xs="12" md="8">
+            <MudTextField @bind-Value="_ragTestQuery"
+                         
+                         Immediate="true"
+                         Label="Zapytanie do systemu RAG" 
+                         Variant="Variant.Outlined" 
+                         Lines="2"
+                         FullWidth="true"
+                         Class="mb-3"
+                         Placeholder="Zadaj pytanie systemowi RAG, np. 'Jak skonfigurować API?'" />
+        </MudItem>
+        
+        <MudItem xs="12" md="4" Class="d-flex align-center">
+            <MudButton Variant="Variant.Filled" 
+                      Color="Color.Tertiary" 
+                      StartIcon="Icons.Material.Filled.Send"
+                      OnClick="TestCompleteRAG"
+                      FullWidth="true">
+                @if (_isTestingRAG)
+                {
+                    <MudProgressCircular Size="Size.Small" Indeterminate="true" Class="mr-2" />
+                    <MudText>Przetwarzanie...</MudText>
+                }
+                else
+                {
+                    <MudText>Testuj RAG</MudText>
+                }
+            </MudButton>
+        </MudItem>
+    </MudGrid>
+    
+    @if (_ragTestResult != null)
+    {
+        <MudDivider Class="my-4" />
+        
+        <MudText Typo="Typo.h6" Class="mb-3">Wyniki testu RAG:</MudText>
+        
+        <MudGrid>
+            <MudItem xs="12" md="6">
+                <MudCard Elevation="2">
+                    <MudCardHeader>
+                        <CardHeaderContent>
+                            <MudText Typo="Typo.h6">
+                                <MudIcon Icon="Icons.Material.Filled.Search" /> Znalezione dokumenty
+                            </MudText>
+                        </CardHeaderContent>
+                    </MudCardHeader>
+                    <MudCardContent>
+                        @if (_ragTestResult.RetrievedDocuments.Any())
+                        {
+                            <MudStack>
+                                @foreach (var doc in _ragTestResult.RetrievedDocuments)
+                                {
+                                    <MudCard Elevation="1" Class="pa-3">
+                                        <MudCardContent>
+                                            <MudText Typo="Typo.body2"><strong>@doc.Title</strong></MudText>
+                                            <MudText Typo="Typo.caption">Podobieństwo: @doc.Similarity.ToString("F3")</MudText>
+                                            <MudText Typo="Typo.body2" Class="mt-1">@doc.Content</MudText>
+                                        </MudCardContent>
+                                    </MudCard>
+                                }
+                            </MudStack>
+                        }
+                        else
+                        {
+                            <MudText Color="Color.Secondary">Brak znalezionych dokumentów</MudText>
+                        }
+                    </MudCardContent>
+                </MudCard>
+            </MudItem>
+            
+            <MudItem xs="12" md="6">
+                <MudCard Elevation="2">
+                    <MudCardHeader>
+                        <CardHeaderContent>
+                            <MudText Typo="Typo.h6">
+                                <MudIcon Icon="Icons.Material.Filled.AutoAwesome" /> Wygenerowana odpowiedź
+                            </MudText>
+                        </CardHeaderContent>
+                    </MudCardHeader>
+                    <MudCardContent>
+                        <MudText Typo="Typo.body1" Class="mb-3">@_ragTestResult.GeneratedAnswer</MudText>
+                        
+                        <MudDivider Class="my-3" />
+                        
+                        <MudText Typo="Typo.subtitle2" Class="mb-2">Metryki:</MudText>
+                        <MudSimpleTable Dense="true">
+                            <tbody>
+                                <tr>
+                                    <td><strong>Czas wyszukiwania:</strong></td>
+                                    <td>@_ragTestResult.RetrievalTime ms</td>
+                                </tr>
+                                <tr>
+                                    <td><strong>Czas generowania:</strong></td>
+                                    <td>@_ragTestResult.GenerationTime ms</td>
+                                </tr>
+                                <tr>
+                                    <td><strong>Znalezione dokumenty:</strong></td>
+                                    <td>@_ragTestResult.RetrievedDocuments.Count</td>
+                                </tr>
+                                <tr>
+                                    <td><strong>Najwyższe podobieństwo:</strong></td>
+                                    <td>@(_ragTestResult.RetrievedDocuments.Any() ? _ragTestResult.RetrievedDocuments.Max(d => d.Similarity).ToString("F3") : "N/A")</td>
+                                </tr>
+                            </tbody>
+                        </MudSimpleTable>
+                    </MudCardContent>
+                </MudCard>
+            </MudItem>
+        </MudGrid>
+    }
+</MudPaper>
+
+<MudPaper Class="pa-4 mt-4" Elevation="4">
+    <MudText Typo="Typo.h6" GutterBottom="true">
+        <MudIcon Icon="Icons.Material.Filled.Assessment" /> Historia Testów
+    </MudText>
+    
+    <MudDataGrid T="TestResult" Items="@_testHistory" SortMode="@SortMode.Single">
+        <Columns>
+            <PropertyColumn Property="x => x.TestType" Title="Typ testu" />
+            <PropertyColumn Property="x => x.Input" Title="Input">
+                <CellTemplate>
+                    <MudText Typo="Typo.body2">
+                        @(context.Item.Input.Length > 50 ? context.Item.Input.Substring(0, 50) + "..." : context.Item.Input)
+                    </MudText>
+                </CellTemplate>
+            </PropertyColumn>
+            <PropertyColumn Property="x => x.Result" Title="Wynik" />
+            <PropertyColumn Property="x => x.ExecutionTime" Title="Czas [ms]" />
+            <PropertyColumn Property="x => x.Timestamp" Title="Kiedy" Format="HH:mm:ss" />
+            <TemplateColumn>
+                <CellTemplate>
+                    <MudIconButton Icon="Icons.Material.Filled.Delete" 
+                                  Size="Size.Small" 
+                                  Color="Color.Error"
+                                  OnClick="() => RemoveTestResult(context.Item)" />
+                </CellTemplate>
+            </TemplateColumn>
+        </Columns>
+    </MudDataGrid>
+</MudPaper>
+
+@code {
+    // Embedding test
+    private string _embeddingTestText = "";
+    private ReadOnlyMemory<float>? _embeddingResult;
+    private string _embeddingError = "";
+    private bool _isTestingEmbedding = false;
+    
+    // Similarity test
+    private string _similarityText1 = "";
+    private string _similarityText2 = "";
+    private double? _similarityResult;
+    private bool _isTestingSimilarity = false;
+    
+    // RAG test
+    private string _ragTestQuery = "";
+    private RAGTestResult? _ragTestResult;
+    private bool _isTestingRAG = false;
+    private RerankingStrategy _rerankingStrategy = RerankingStrategy.Semantic;
+    private double _similarityThresholdRag = 0.7;
+    private int _maxDocsRag = 8;
+    
+    // History
+    private List<TestResult> _testHistory = new();
+
+    private async Task TestEmbedding()
+    {
+        if (string.IsNullOrWhiteSpace(_embeddingTestText)) { Snackbar.Add("Wpisz tekst.", Severity.Warning); return; }
+        if (!await EmbeddingService.IsAvailableAsync()) { Snackbar.Add("Provider embeddingów nie jest dostępny.", Severity.Error); return; }
+        
+        _isTestingEmbedding = true;
+        _embeddingError = "";
+        _embeddingResult = null;
+        StateHasChanged();
+        
+        var startTime = DateTime.Now;
+        
+        try
+        {
+            var result = await EmbeddingService.GenerateEmbeddingAsync(_embeddingTestText);
+            _embeddingResult = result;
+            Snackbar.Add("Embedding wygenerowany.", Severity.Success);
+            
+            var executionTime = (int)(DateTime.Now - startTime).TotalMilliseconds;
+            
+            _testHistory.Insert(0, new TestResult
+            {
+                TestType = "Embedding",
+                Input = _embeddingTestText,
+                Result = result.HasValue ? $"Wymiary: {result.Value.Span.Length}" : "Błąd generowania embeddingu",
+                ExecutionTime = executionTime,
+                Timestamp = DateTime.Now
+            });
+        }
+        catch (Exception ex)
+        {
+            _embeddingError = ex.Message;
+            Snackbar.Add($"Błąd embeddingu: {ex.Message}", Severity.Error);
+            
+            _testHistory.Insert(0, new TestResult
+            {
+                TestType = "Embedding",
+                Input = _embeddingTestText,
+                Result = "Błąd: " + ex.Message,
+                ExecutionTime = (int)(DateTime.Now - startTime).TotalMilliseconds,
+                Timestamp = DateTime.Now
+            });
+        }
+        finally
+        {
+            _isTestingEmbedding = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task TestSimilarity()
+    {
+        if (string.IsNullOrWhiteSpace(_similarityText1) || string.IsNullOrWhiteSpace(_similarityText2)) { Snackbar.Add("Wpisz oba teksty.", Severity.Warning); return; }
+        if (!await EmbeddingService.IsAvailableAsync()) { Snackbar.Add("Provider embeddingów nie jest dostępny.", Severity.Error); return; }
+        
+        _isTestingSimilarity = true;
+        StateHasChanged();
+        
+        var startTime = DateTime.Now;
+        
+        try
+        {
+            var embedding1 = await EmbeddingService.GenerateEmbeddingAsync(_similarityText1);
+            var embedding2 = await EmbeddingService.GenerateEmbeddingAsync(_similarityText2);
+            
+            if (!embedding1.HasValue || !embedding2.HasValue)
+            {
+                throw new InvalidOperationException("Nie udało się wygenerować embeddingów");
+            }
+            
+            var similarity = CalculateCosineSimilarity(embedding1.Value.Span, embedding2.Value.Span);
+            _similarityResult = similarity;
+            Snackbar.Add($"Podobieństwo: {similarity:F4}", Severity.Success);
+            
+            var executionTime = (int)(DateTime.Now - startTime).TotalMilliseconds;
+            
+            _testHistory.Insert(0, new TestResult
+            {
+                TestType = "Podobieństwo",
+                Input = $"'{_similarityText1}' vs '{_similarityText2}'",
+                Result = similarity.ToString("F4"),
+                ExecutionTime = executionTime,
+                Timestamp = DateTime.Now
+            });
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"Błąd podobieństwa: {ex.Message}", Severity.Error);
+            _testHistory.Insert(0, new TestResult
+            {
+                TestType = "Podobieństwo",
+                Input = $"'{_similarityText1}' vs '{_similarityText2}'",
+                Result = "Błąd: " + ex.Message,
+                ExecutionTime = (int)(DateTime.Now - startTime).TotalMilliseconds,
+                Timestamp = DateTime.Now
+            });
+        }
+        finally
+        {
+            _isTestingSimilarity = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task TestCompleteRAG()
+    {
+        var diagnostics = RAGConfig.Value.Diagnostics;
+        var testId = Guid.NewGuid().ToString("N")[..8];
+        
+        if (diagnostics.EnableVerboseLogging)
+        {
+            Logger.LogInformation("[TEST-{TestId}] Rozpoczynam test RAG dla zapytania: '{Query}'", testId, 
+                _ragTestQuery?.Length > diagnostics.MaxContentLengthToLog 
+                ? _ragTestQuery[..diagnostics.MaxContentLengthToLog] + "..." 
+                : _ragTestQuery);
+        }
+
+        if (string.IsNullOrWhiteSpace(_ragTestQuery)) 
+        { 
+            Logger.LogWarning("[TEST-{TestId}] Brak zapytania", testId);
+            Snackbar.Add("Wpisz zapytanie.", Severity.Warning); 
+            return; 
+        }
+
+        Logger.LogInformation("[TEST-{TestId}] Sprawdzanie dostępności embedding service...", testId);
+        
+        try
+        {
+            var isEmbeddingAvailable = await EmbeddingService.IsAvailableAsync();
+            if (!isEmbeddingAvailable) 
+            { 
+                Logger.LogError("[TEST-{TestId}] Provider embeddingów nie jest dostępny", testId);
+                Snackbar.Add("Provider embeddingów nie jest dostępny.", Severity.Error); 
+                return; 
+            }
+            
+            if (diagnostics.EnableVerboseLogging)
+            {
+                Logger.LogInformation("[TEST-{TestId}] Embedding service dostępny", testId);
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "[TEST-{TestId}] Błąd podczas sprawdzania dostępności embedding service", testId);
+            Snackbar.Add($"Błąd podczas sprawdzania embedding service: {ex.Message}", Severity.Error);
+            return;
+        }
+        
+        _isTestingRAG = true;
+        StateHasChanged();
+        
+        var startTime = DateTime.Now;
+        
+        try
+        {
+            var options = new SearchOptions
+            {
+                SimilarityThreshold = _similarityThresholdRag,
+                MaxResults = _maxDocsRag,
+                UseReranking = true,
+                RerankingStrategy = _rerankingStrategy
+            };
+
+            var ragOptions = new RAGOptions
+            {
+                SearchOptions = options,
+                UseHybridSearch = true
+            };
+
+            if (diagnostics.EnableVerboseLogging)
+            {
+                Logger.LogInformation("[TEST-{TestId}] Konfiguracja RAG: SimilarityThreshold={Threshold}, MaxResults={MaxResults}, RerankingStrategy={Strategy}, UseHybridSearch={UseHybrid}", 
+                    testId, options.SimilarityThreshold, options.MaxResults, options.RerankingStrategy, ragOptions.UseHybridSearch);
+            }
+
+            Logger.LogInformation("[TEST-{TestId}] Wywołuję RAG.QueryAsync...", testId);
+            var response = await RAG.QueryAsync(_ragTestQuery, ragOptions);
+            
+            if (diagnostics.EnableVerboseLogging)
+            {
+                Logger.LogInformation("[TEST-{TestId}] RAG response otrzymany. SearchResults: {SearchCount}, Response length: {ResponseLength}", 
+                    testId, response.SearchResults?.Results?.Count ?? 0, response.Response?.Length ?? 0);
+                
+                if (diagnostics.LogApiCalls && response.Response != null)
+                {
+                    var truncatedResponse = response.Response.Length > diagnostics.MaxContentLengthToLog 
+                        ? response.Response[..diagnostics.MaxContentLengthToLog] + "..." 
+                        : response.Response;
+                    Logger.LogDebug("[TEST-{TestId}] Generated response: {Response}", testId, truncatedResponse);
+                }
+            }
+
+            _ragTestResult = new RAGTestResult
+            {
+                Query = _ragTestQuery,
+                RetrievedDocuments = response.SearchResults.Results.Select(r => new RetrievedDocument
+                {
+                    Title = r.DocumentTitle,
+                    Content = r.Content,
+                    Similarity = r.RerankScore ?? r.SimilarityScore
+                }).ToList(),
+                GeneratedAnswer = response.Response,
+                RetrievalTime = (int)response.Performance.SearchTime.TotalMilliseconds,
+                GenerationTime = (int)response.Performance.LLMGenerationTime.TotalMilliseconds
+            };
+
+            Logger.LogInformation("[TEST-{TestId}] Test RAG zakończony sukcesem. Dokumentów: {DocCount}, Czas: {TotalTime}ms", 
+                testId, _ragTestResult.RetrievedDocuments.Count, (DateTime.Now - startTime).TotalMilliseconds);
+            
+            Snackbar.Add($"Znaleziono {_ragTestResult.RetrievedDocuments.Count} dokumentów.", Severity.Success);
+            
+            var executionTime = (int)(DateTime.Now - startTime).TotalMilliseconds;
+            
+            _testHistory.Insert(0, new TestResult
+            {
+                TestType = "RAG",
+                Input = _ragTestQuery,
+                Result = $"Dokumenty: {_ragTestResult.RetrievedDocuments.Count}",
+                ExecutionTime = executionTime,
+                Timestamp = DateTime.Now
+            });
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "[TEST-{TestId}] Błąd podczas testu RAG: {ErrorMessage}. StackTrace: {StackTrace}", 
+                testId, ex.Message, ex.StackTrace);
+            
+            if (diagnostics.EnableVerboseLogging)
+            {
+                Logger.LogError("[TEST-{TestId}] Szczegóły błędu - Type: {ExceptionType}, Source: {Source}, HResult: {HResult}", 
+                    testId, ex.GetType().Name, ex.Source, ex.HResult);
+                
+                if (ex.InnerException != null)
+                {
+                    Logger.LogError("[TEST-{TestId}] Inner exception: {InnerException}", testId, ex.InnerException);
+                }
+            }
+            
+            var errorMessage = diagnostics.EnableVerboseLogging 
+                ? $"Błąd testu RAG: {ex.Message} (Type: {ex.GetType().Name})"
+                : $"Błąd testu RAG: {ex.Message}";
+                
+            Snackbar.Add(errorMessage, Severity.Error);
+            
+            _testHistory.Insert(0, new TestResult
+            {
+                TestType = "RAG",
+                Input = _ragTestQuery,
+                Result = "Błąd: " + ex.Message,
+                ExecutionTime = (int)(DateTime.Now - startTime).TotalMilliseconds,
+                Timestamp = DateTime.Now
+            });
+        }
+        finally
+        {
+            _isTestingRAG = false;
+            StateHasChanged();
+        }
+    }
+
+    private double CalculateCosineSimilarity(ReadOnlySpan<float> a, ReadOnlySpan<float> b)
+    {
+        double dotProduct = 0;
+        double magnitudeA = 0;
+        double magnitudeB = 0;
+        
+        for (int i = 0; i < a.Length; i++)
+        {
+            dotProduct += a[i] * b[i];
+            magnitudeA += a[i] * a[i];
+            magnitudeB += b[i] * b[i];
+        }
+        
+        return dotProduct / (Math.Sqrt(magnitudeA) * Math.Sqrt(magnitudeB));
+    }
+
+    private Severity GetSimilarityAlertSeverity(double similarity)
+    {
+        return similarity switch
+        {
+            >= 0.8 => Severity.Success,
+            >= 0.6 => Severity.Info,
+            >= 0.4 => Severity.Warning,
+            _ => Severity.Error
+        };
+    }
+
+    private Color GetSimilarityColor(double similarity)
+    {
+        return similarity switch
+        {
+            >= 0.8 => Color.Success,
+            >= 0.6 => Color.Info,
+            >= 0.4 => Color.Warning,
+            _ => Color.Error
+        };
+    }
+
+    private string GetSimilarityInterpretation(double similarity)
+    {
+        return similarity switch
+        {
+            >= 0.9 => "Bardzo wysokie podobieństwo",
+            >= 0.7 => "Wysokie podobieństwo",
+            >= 0.5 => "Średnie podobieństwo",
+            >= 0.3 => "Niskie podobieństwo",
+            _ => "Bardzo niskie podobieństwo"
+        };
+    }
+
+    private void RemoveTestResult(TestResult result)
+    {
+        _testHistory.Remove(result);
+    }
+
+    public class RAGTestResult
+    {
+        public string Query { get; set; } = "";
+        public List<RetrievedDocument> RetrievedDocuments { get; set; } = new();
+        public string GeneratedAnswer { get; set; } = "";
+        public int RetrievalTime { get; set; }
+        public int GenerationTime { get; set; }
+    }
+
+    public class RetrievedDocument
+    {
+        public string Title { get; set; } = "";
+        public string Content { get; set; } = "";
+        public double Similarity { get; set; }
+    }
+
+    public class TestResult
+    {
+        public string TestType { get; set; } = "";
+        public string Input { get; set; } = "";
+        public string Result { get; set; } = "";
+        public int ExecutionTime { get; set; }
+        public DateTime Timestamp { get; set; }
+    }
+}

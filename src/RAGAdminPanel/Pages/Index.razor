@@ -1,0 +1,553 @@
+@page "/"
+@using RAGAdminPanel.Services
+@using RAGAdminPanel.Models
+@using Microsoft.EntityFrameworkCore
+@inject IEmbeddingService EmbeddingService
+@inject ISnackbar Snackbar
+@inject IDbContextFactory<RAGAdminPanel.Data.RAGDbContext> DbFactory
+@inject RAGAdminPanel.Services.IVectorStoreService VectorStore
+@inject NavigationManager Nav
+@inject IRAGService RAG
+@inject IJSRuntime JS
+@inject ILLMService LLM
+@inject IJSRuntime JsRuntime
+@inject ISettingsService SettingsService
+@inject IEmbeddingServiceResolver EmbeddingResolver
+@inject IConfigurationManager ConfigManager
+
+<PageTitle>RAG Admin Dashboard</PageTitle>
+
+<MudText Typo="Typo.h3" GutterBottom="true">
+    <MudIcon Icon="Icons.Material.Filled.Psychology" /> RAG Admin Panel
+</MudText>
+<MudText Typo="Typo.subtitle1" Class="mb-4">
+    Podgląd statusu systemu RAG i szybkie akcje.
+</MudText>
+
+<MudGrid>
+    <MudItem xs="12" sm="6" md="3">
+        <MudCard Elevation="25">
+            <MudCardContent>
+                <div style="display: flex; justify-content: space-between;">
+                    <div>
+                        <MudText Typo="Typo.body1" Color="Color.Primary">Provider Embeddingów</MudText>
+                        <MudText Typo="Typo.h6">@providerInfo?.Name</MudText>
+                        <MudText Typo="Typo.body2">Model: @providerInfo?.ModelName</MudText>
+                        @if (!string.IsNullOrWhiteSpace(_prefProvider) && (_prefProvider != providerInfo?.Name || (!string.IsNullOrWhiteSpace(_prefModel) && _prefModel != providerInfo?.ModelName)))
+                        {
+                            <MudChip T="string" Color="Color.Warning" Variant="Variant.Outlined" Size="Size.Small">Preferencja tenant: @_prefProvider (@_prefModel)</MudChip>
+                        }
+                    </div>
+                    <MudIcon Icon="Icons.Material.Filled.Memory" Color="Color.Primary" Size="Size.Large" />
+                </div>
+            </MudCardContent>
+        </MudCard>
+    </MudItem>
+
+    <MudItem xs="12" sm="6" md="3">
+        <MudCard Elevation="25">
+            <MudCardContent>
+                <div style="display: flex; justify-content: space-between;">
+                    <div>
+                        <MudText Typo="Typo.body1" Color="Color.Success">Wymiary Embeddingów</MudText>
+                        <MudText Typo="Typo.h6">@providerInfo?.Dimensions</MudText>
+                        <MudText Typo="Typo.body2">Rozmiar wektora</MudText>
+                    </div>
+                    <MudIcon Icon="Icons.Material.Filled.DataArray" Color="Color.Success" Size="Size.Large" />
+                </div>
+            </MudCardContent>
+        </MudCard>
+    </MudItem>
+
+    <MudItem xs="12" sm="6" md="3">
+        <MudCard Elevation="25">
+            <MudCardContent>
+                <div style="display: flex; justify-content: space-between;">
+                    <div>
+                        <MudText Typo="Typo.body1" Color="Color.Warning">Typ Providera</MudText>
+                        <MudText Typo="Typo.h6">@(providerInfo?.IsLocal == true ? "Lokalny" : "Cloud")</MudText>
+                        <MudText Typo="Typo.body2">@providerInfo?.Description</MudText>
+                    </div>
+                    <MudIcon Icon="@(providerInfo?.IsLocal == true ? Icons.Material.Filled.Computer : Icons.Material.Filled.Cloud)" Color="Color.Warning" Size="Size.Large" />
+                </div>
+            </MudCardContent>
+        </MudCard>
+    </MudItem>
+
+    <MudItem xs="12" sm="6" md="3">
+        <MudCard Elevation="25">
+            <MudCardContent>
+                <div style="display: flex; justify-content: space-between;">
+                    <div>
+                        <MudText Typo="Typo.body1" Color="Color.Info">Status</MudText>
+                        <MudText Typo="Typo.h6">@(_statusReady ? "Gotowy" : "Wymaga uwagi")</MudText>
+                        <MudStack Row Spacing="1">
+                            <MudChip T="string" Color="@( _pgvectorOk ? Color.Success : Color.Error)" Variant="Variant.Outlined" Size="Size.Small">pgvector: @(_pgvectorOk?"OK":"brak")</MudChip>
+                            <MudChip T="string" Color="@( _hnswOk ? Color.Success : Color.Error)" Variant="Variant.Outlined" Size="Size.Small">HNSW: @(_hnswOk?"OK":"brak")</MudChip>
+                            <MudChip T="string" Color="@( _llmOk ? Color.Success : Color.Warning)" Variant="Variant.Outlined" Size="Size.Small">LLM: @(_llmOk? ($"OK ({_llmLatencyMs} ms)") : "brak")</MudChip>
+                        </MudStack>
+                    </div>
+                    <MudIcon Icon="Icons.Material.Filled.CheckCircle" Color="Color.Info" Size="Size.Large" />
+                </div>
+            </MudCardContent>
+        </MudCard>
+    </MudItem>
+</MudGrid>
+
+<MudPaper Class="pa-4 mt-4" Elevation="4">
+    <MudText Typo="Typo.h6" GutterBottom="true">
+        <MudIcon Icon="Icons.Material.Filled.Science" /> Testowanie Embeddingów
+    </MudText>
+    
+    <MudGrid>
+        <MudItem xs="12" md="8">
+            <MudTextField @bind-Value="testText"
+                        
+                         Immediate="true"
+                         Label="Tekst do przetestowania" 
+                         Variant="Variant.Outlined" 
+                         Lines="3"
+                         FullWidth="true"
+                         Placeholder="Wpisz tekst, dla którego chcesz wygenerować embedding..." />
+            
+            <MudText Typo="Typo.caption" Class="mt-2">
+                Debug: testText = "@testText", isEmpty = @string.IsNullOrWhiteSpace(testText), isLoading = @isLoading
+            </MudText>
+        </MudItem>
+        
+        <MudItem xs="12" md="4" Class="d-flex align-center">
+            <MudButton Variant="Variant.Filled" 
+                      Color="Color.Primary" 
+                      OnClick="TestEmbedding" 
+                      StartIcon="Icons.Material.Filled.PlayArrow"
+                      FullWidth="true">
+                @if (isLoading)
+                {
+                    <MudProgressCircular Class="ms-n1" Size="Size.Small" Indeterminate="true"/>
+                    <MudText Class="ms-2">Generowanie...</MudText>
+                }
+                else
+                {
+                    <MudText>Testuj Embedding</MudText>
+                }
+            </MudButton>
+        </MudItem>
+    </MudGrid>
+
+    @if (embeddingResult.HasValue)
+    {
+        <MudAlert Severity="Severity.Success" Class="mt-4">
+            <strong>Sukces!</strong> Wygenerowano embedding o wymiarach: @embeddingResult.Value.Span.Length
+            <br><small>Pierwsze 5 wartości: @string.Join(", ", embeddingResult.Value.Span.ToArray().Take(5).Select(x => x.ToString("F4")))</small>
+        </MudAlert>
+    }
+
+    @if (!string.IsNullOrEmpty(errorMessage))
+    {
+        <MudAlert Severity="Severity.Error" Class="mt-4">
+            <strong>Błąd:</strong> @errorMessage
+        </MudAlert>
+    }
+</MudPaper>
+
+<MudPaper Class="pa-4 mt-4" Elevation="4">
+    <MudText Typo="Typo.h6" GutterBottom="true">
+        <MudIcon Icon="Icons.Material.Filled.Dashboard" /> Szybkie metryki i akcje
+    </MudText>
+    <MudGrid>
+        <MudItem xs="12" md="3">
+            <MudCard>
+                <MudCardContent>
+                    <MudText Typo="Typo.body2">Dokumenty</MudText>
+                    <MudText Typo="Typo.h5">@_documentsCount</MudText>
+                </MudCardContent>
+            </MudCard>
+        </MudItem>
+        <MudItem xs="12" md="3">
+            <MudCard>
+                <MudCardContent>
+                    <MudText Typo="Typo.body2">Embeddingi</MudText>
+                    <MudText Typo="Typo.h5">@_embeddingsCount</MudText>
+                </MudCardContent>
+            </MudCard>
+        </MudItem>
+        <MudItem xs="12" md="3">
+            <MudCard>
+                <MudCardContent>
+                    <MudText Typo="Typo.body2">pgvector</MudText>
+                    <MudChip T="string" Color="@( _pgvectorOk ? Color.Success : Color.Error)" Variant="Variant.Filled" Size="Size.Small">@(_pgvectorOk?"OK":"brak")</MudChip>
+                </MudCardContent>
+            </MudCard>
+        </MudItem>
+        <MudItem xs="12" md="3">
+            <MudCard>
+                <MudCardContent>
+                    <MudText Typo="Typo.body2">HNSW index</MudText>
+                    <MudChip T="string" Color="@( _hnswOk ? Color.Success : Color.Error)" Variant="Variant.Filled" Size="Size.Small">@(_hnswOk?"OK":"brak")</MudChip>
+                </MudCardContent>
+            </MudCard>
+        </MudItem>
+        <MudItem xs="12" md="3">
+            <MudCard>
+                <MudCardContent>
+                    <MudText Typo="Typo.body2">Śr. czas odpowiedzi LLM</MudText>
+                    <MudText Typo="Typo.h6">@(_avgLLMResponseMs.ToString("F0")) ms</MudText>
+                </MudCardContent>
+            </MudCard>
+        </MudItem>
+        <MudItem xs="12" md="3">
+            <MudCard>
+                <MudCardContent>
+                    <MudText Typo="Typo.body2">Śr. czas wyszukiwania</MudText>
+                    <MudText Typo="Typo.h6">@(_avgSearchMs.ToString("F0")) ms</MudText>
+                </MudCardContent>
+            </MudCard>
+        </MudItem>
+        <MudItem xs="12">
+            <MudStack Row Spacing="1" Class="mt-2">
+                <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Storage" OnClick='@(()=>Nav.NavigateTo("/settings"))'>Ustawienia</MudButton>
+                <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.LibraryAdd" OnClick="LoadDemoData">Załaduj demo</MudButton>
+                <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.MedicalServices" OnClick="FullHealthcheck">Pełny healthcheck</MudButton>
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Chat" OnClick='@(()=>Nav.NavigateTo("/chat"))'>Przejdź do Chat</MudButton>
+            </MudStack>
+        </MudItem>
+        <MudItem xs="12" md="6">
+            <MudCard Class="mt-2">
+                <MudCardContent>
+                    <MudText Typo="Typo.body2">Ostatnie zdarzenia</MudText>
+                    <MudList T="string" Dense="true">
+                        @foreach (var e in _events.TakeLast(6).Reverse())
+                        {
+                            <MudListItem T="string">@e</MudListItem>
+                        }
+                    </MudList>
+                </MudCardContent>
+            </MudCard>
+        </MudItem>
+        <MudItem xs="12" md="6">
+            <MudCard Class="mt-2">
+                <MudCardContent>
+                    <MudText Typo="Typo.body2">Preferencje czatu</MudText>
+                    <MudChipSet T="string">
+                        <MudChip T="string" Color="Color.Primary" Variant="Variant.Outlined" Size="Size.Small">Provider: @_chatProviderPref</MudChip>
+                        <MudChip T="string" Color="Color.Primary" Variant="Variant.Outlined" Size="Size.Small">Model: @_chatModelPref</MudChip>
+                    </MudChipSet>
+                </MudCardContent>
+            </MudCard>
+        </MudItem>
+        <MudItem xs="12" md="6">
+            <MudCard Class="mt-2">
+                <MudCardContent>
+                    <MudText Typo="Typo.body2" Class="mb-2">Zapytania wg trybu</MudText>
+                    <MudChart ChartType="ChartType.Bar" XAxisLabels="@_statQueryLabels" ChartSeries="@_chartSeries"/>
+                </MudCardContent>
+            </MudCard>
+        </MudItem>
+        <MudItem xs="12" md="6">
+            <MudCard Class="mt-2">
+                <MudCardContent>
+                    <MudText Typo="Typo.body2" Class="mb-2">HNSW – szybkie strojenie</MudText>
+                    <MudStack Row Spacing="1">
+                        <MudNumericField @bind-Value="_dashHnswM" Label="m" Variant="Variant.Outlined" Min="4" Max="128" Style="width:120px" />
+                        <MudNumericField @bind-Value="_dashHnswEfConstruction" Label="ef_construction" Variant="Variant.Outlined" Min="8" Max="512" Style="width:180px" />
+                        <MudButton Variant="Variant.Outlined" Color="Color.Warning" StartIcon="@Icons.Material.Filled.AutoFixHigh" OnClick="RebuildHnswIndexQuick">Przebuduj</MudButton>
+                    </MudStack>
+                </MudCardContent>
+            </MudCard>
+        </MudItem>
+    </MudGrid>
+</MudPaper>
+
+@code {
+    private EmbeddingProviderInfo? providerInfo;
+    private string? _prefProvider;
+    private string? _prefModel;
+    private string testText = "";
+    private ReadOnlyMemory<float>? embeddingResult;
+    private string errorMessage = "";
+    private bool isLoading = false;
+    private bool _pgvectorOk;
+    private bool _hnswOk;
+    private bool _statusReady;
+    private long _documentsCount;
+    private long _embeddingsCount;
+    private bool _llmOk;
+    private long _llmLatencyMs;
+    private readonly List<string> _events = new();
+    private string _chatProviderPref = "OpenAI";
+    private string _chatModelPref = "gpt-5";
+    private string[] _statQueryLabels = Array.Empty<string>();
+    private List<ChartSeries> _chartSeries = new();
+    private int _dashHnswM = 16;
+    private int _dashHnswEfConstruction = 64;
+    private double _avgLLMResponseMs = 0;
+    private double _avgSearchMs = 0;
+    private IEmbeddingService? _effectiveEmbeddingService;
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            // Bez odwołań do DB podczas prerenderu – użyj domyślnego providera z DI
+            // Szczegóły providera dociągniemy po pierwszym renderze, aby nie blokować SSR
+            _effectiveEmbeddingService = EmbeddingService;
+        }
+        catch (Exception ex)
+        {
+            errorMessage = $"Błąd inicjalizacji: {ex.Message}";
+            Snackbar.Add(errorMessage, Severity.Error);
+        }
+        // Reszta po pierwszym renderze
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            try { await LoadChatPrefsAsync(); } catch { }
+
+            // Prefy embeddingów oraz szybkie metryki – po pierwszym renderze
+            try
+            {
+                var prefs = await SettingsService.GetEmbeddingPreferencesAsync();
+                _prefProvider = prefs.Provider; _prefModel = prefs.Model;
+                _effectiveEmbeddingService = EmbeddingResolver.Get(prefs.Provider);
+                // Unikamy synchronicznego GetProviderInfo() (potencjalny deadlock) – pobierz info asynchronicznie z konfiguracji
+                var cfg = await ConfigManager.GetProviderConfigAsync(prefs.Provider);
+                var dims = cfg.EmbeddingDimensions > 0 ? Math.Min(cfg.EmbeddingDimensions, 1536) : 1536;
+                var isLocal = string.Equals(prefs.Provider, "Ollama", StringComparison.OrdinalIgnoreCase) || string.Equals(prefs.Provider, "Local", StringComparison.OrdinalIgnoreCase);
+                providerInfo = new EmbeddingProviderInfo(
+                    Name: prefs.Provider,
+                    ModelName: string.IsNullOrWhiteSpace(cfg.EmbeddingModel) ? (_prefModel ?? "") : cfg.EmbeddingModel,
+                    Dimensions: dims,
+                    IsLocal: isLocal,
+                    Description: isLocal ? "Lokalny provider embeddingów" : $"{prefs.Provider} – {(_prefModel ?? cfg.EmbeddingModel)}"
+                );
+                if (!await _effectiveEmbeddingService.IsAvailableAsync())
+                {
+                    Snackbar.Add("Provider embeddingów nie jest skonfigurowany.", Severity.Warning);
+                }
+            }
+            catch { }
+
+            try { await RefreshStatus(); } catch { }
+            try { await LoadChartsAsync(); } catch { }
+            try { await InvokeAsync(StateHasChanged); } catch { }
+
+            // Subskrypcja powiadomień o zmianie ustawień (SignalR via JS)
+            try
+            {
+                await JsRuntime.InvokeVoidAsync("(async () => { try { if (!window._ragSettingsHub) { const c = new signalR.HubConnectionBuilder().withUrl('/hubs/settings').build(); await c.start(); await c.invoke('JoinTenant', '00000000-0000-0000-0000-000000000001'); c.on('SettingsUpdated', () => { window.location.reload(); }); window._ragSettingsHub = c; } } catch(e) { console.warn(e); } })");
+            }
+            catch { }
+        }
+    }
+
+    private async Task TestEmbedding()
+    {
+        if (string.IsNullOrWhiteSpace(testText))
+        {
+            Snackbar.Add("Wpisz tekst do testu.", Severity.Warning);
+            return;
+        }
+
+        isLoading = true;
+        errorMessage = "";
+        embeddingResult = null;
+
+        try
+        {
+            var svc = _effectiveEmbeddingService ?? EmbeddingService;
+            if (!await svc.IsAvailableAsync())
+            {
+                Snackbar.Add("Provider embeddingów nie jest skonfigurowany (brak klucza/API).", Severity.Error);
+                return;
+            }
+
+            var res = await svc.GenerateEmbeddingAsync(testText);
+            if (!res.HasValue)
+            {
+                Snackbar.Add($"Nie udało się wygenerować embeddingu (pusty wynik). Provider: {providerInfo?.Name}, Model: {providerInfo?.ModelName}", Severity.Error);
+                Console.WriteLine($"[Dashboard] Embedding null. Provider={providerInfo?.Name}, Model={providerInfo?.ModelName}");
+                return;
+            }
+            embeddingResult = res;
+        }
+        catch (HttpRequestException httpEx)
+        {
+            errorMessage = httpEx.Message;
+            Snackbar.Add($"Błąd HTTP podczas generowania embeddingu: {httpEx.Message}", Severity.Error);
+            Console.WriteLine($"[Dashboard] HTTP error: {httpEx}");
+        }
+        catch (InvalidOperationException invEx)
+        {
+            errorMessage = invEx.Message;
+            Snackbar.Add(invEx.Message, Severity.Error);
+            Console.WriteLine($"[Dashboard] InvalidOperation: {invEx}");
+        }
+        catch (Exception ex)
+        {
+            errorMessage = ex.Message;
+            Snackbar.Add($"Błąd generowania embeddingu: {ex.Message}", Severity.Error);
+            Console.WriteLine($"[Dashboard] General error: {ex}");
+        }
+        finally
+        {
+            isLoading = false;
+        }
+    }
+
+    private async Task RefreshStatus()
+    {
+        try
+        {
+            await using (var db = await DbFactory.CreateDbContextAsync())
+            {
+                _pgvectorOk = await db.IsPgVectorAvailableAsync();
+            }
+        }
+        catch { _pgvectorOk = false; }
+
+        try
+        {
+            await using (var db = await DbFactory.CreateDbContextAsync())
+            {
+                _hnswOk = await db.Database.SqlQueryRaw<int>("SELECT 1 AS \"Value\" FROM pg_indexes WHERE indexname='idx_document_embeddings_vector'").FirstOrDefaultAsync() == 1;
+            }
+        }
+        catch { _hnswOk = false; }
+
+        try
+        {
+            await using (var db = await DbFactory.CreateDbContextAsync())
+            {
+                _documentsCount = await db.Database.SqlQueryRaw<long>("SELECT COUNT(*) AS \"Value\" FROM documents").FirstOrDefaultAsync();
+            }
+        }
+        catch { _documentsCount = 0; }
+
+        try
+        {
+            await using (var db = await DbFactory.CreateDbContextAsync())
+            {
+                _embeddingsCount = await db.Database.SqlQueryRaw<long>("SELECT COUNT(*) AS \"Value\" FROM document_embeddings").FirstOrDefaultAsync();
+            }
+        }
+        catch { _embeddingsCount = 0; }
+
+        _statusReady = _pgvectorOk && _hnswOk;
+
+        // LLM ping (może chwilę trwać, ale poprzednio to działało stabilnie)
+        try
+        {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var health = await LLM.CheckModelHealthAsync();
+            sw.Stop();
+            _llmOk = health.IsAvailable;
+            _llmLatencyMs = (long)sw.Elapsed.TotalMilliseconds;
+        }
+        catch { _llmOk = false; _llmLatencyMs = 0; }
+
+        // Wymuś odświeżenie po zakończeniu wszystkich odczytów – bez konieczności przełączania zakładek
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task LoadDemoData()
+    {
+        try
+        {
+            var title = "RAG Demo – Dokument startowy";
+            var content = "To jest przykładowy dokument dla testów RAG. Zawiera kilka zdań, aby zweryfikować ingest, embeddingi i wyszukiwanie semantyczne.";
+            var ingest = await RAG.IngestTextAsync(title, content, new DocumentIngestionOptions { GenerateEmbeddings = true });
+            if (ingest.Success) Snackbar.Add($"Załadowano dane demo (DocumentId: {ingest.DocumentId})", Severity.Success);
+            else Snackbar.Add($"Błąd ładowania demo: {ingest.Message}", Severity.Error);
+            await RefreshStatus();
+            _events.Add($"[{DateTime.Now:HH:mm}] Załadowano dane demo");
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"Błąd ładowania demo: {ex.Message}", Severity.Error);
+        }
+    }
+
+    private async Task FullHealthcheck()
+    {
+        try
+        {
+            await RefreshStatus();
+            if (_embeddingsCount > 0)
+            {
+                var vec = new float[1536];
+                vec[0] = 0.1f; vec[1] = 0.2f; vec[2] = 0.3f;
+                var res = await VectorStore.SearchSimilarAsync(vec, 0.0, 3);
+                Snackbar.Add($"Similarity (top3): {res.Count}", Severity.Info);
+                _events.Add($"[{DateTime.Now:HH:mm}] Healthcheck: top3={res.Count}");
+            }
+            else Snackbar.Add("Brak embeddingów – pominięto similarity.", Severity.Warning);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"Healthcheck error: {ex.Message}", Severity.Error);
+        }
+    }
+
+    private async Task LoadChatPrefsAsync()
+    {
+        try
+        {
+            var obj = await JS.InvokeAsync<object?>("chatStorage.load", "rag_ui_settings_v1");
+            if (obj is null) return;
+            var json = System.Text.Json.JsonSerializer.Serialize(obj);
+            var s = System.Text.Json.JsonSerializer.Deserialize<ChatSettings>(json);
+            if (s is null) return;
+            _chatProviderPref = s.ChatProvider ?? _chatProviderPref;
+            _chatModelPref = s.ChatOpenAIModel ?? s.ChatAzureDeployment ?? s.ChatGeminiModel ?? s.ChatAnthropicModel ?? s.ChatXaiModel ?? s.ChatCohereModel ?? _chatModelPref;
+        }
+        catch { }
+    }
+
+    private sealed class ChatSettings
+    {
+        public string ChatProvider { get; set; } = "OpenAI";
+        public string ChatOpenAIModel { get; set; } = "gpt-5";
+        public string ChatAzureDeployment { get; set; } = "gpt-4o";
+        public string ChatGeminiModel { get; set; } = "gemini-2.5-pro";
+        public string ChatAnthropicModel { get; set; } = "claude-3.7-sonnet";
+        public string ChatXaiModel { get; set; } = "grok-4";
+        public string ChatCohereModel { get; set; } = "command-r-plus";
+    }
+
+    private async Task LoadChartsAsync()
+    {
+        try
+        {
+            var stats = await RAG.GetSystemStatisticsAsync();
+            _statQueryLabels = stats.LLM.QueryTypes.Keys.ToArray();
+            var seriesData = stats.LLM.QueryTypes.Values.Select(v => (double)v).ToArray();
+            _chartSeries = new List<ChartSeries> { new ChartSeries { Name = "Zapytania", Data = seriesData } };
+            _avgLLMResponseMs = stats.LLM.AverageResponseTime;
+            _avgSearchMs = stats.Search.AverageSearchTime;
+        }
+        catch { }
+        finally
+        {
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private async Task RebuildHnswIndexQuick()
+    {
+        try
+        {
+            await using var dbIdx = await DbFactory.CreateDbContextAsync();
+            await dbIdx.Database.ExecuteSqlRawAsync("DROP INDEX IF EXISTS idx_document_embeddings_vector");
+            await dbIdx.Database.ExecuteSqlRawAsync($"CREATE INDEX idx_document_embeddings_vector ON document_embeddings USING hnsw (embedding vector_cosine_ops) WITH (m={_dashHnswM}, ef_construction={_dashHnswEfConstruction});");
+            Snackbar.Add("Przebudowano HNSW (dashboard)", Severity.Success);
+            await RefreshStatus();
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"Błąd przebudowy HNSW: {ex.Message}", Severity.Error);
+        }
+    }
+}

@@ -1,0 +1,616 @@
+@page "/graph"
+@using System.Linq
+@using System.Text.Json
+@inject IGraphDatabaseService GraphService
+@inject IRAGService RAG
+@inject ILogger<Graph> Logger
+@inject ISnackbar Snackbar
+
+<PageTitle>Graf wiedzy</PageTitle>
+
+<MudText Typo="Typo.h3" GutterBottom="true">
+    <MudIcon Icon="Icons.Material.Filled.AccountTree" /> Graf Wiedzy
+</MudText>
+<MudText Typo="Typo.subtitle1" Class="mb-4">
+    Wizualizacja i zarządzanie grafem wiedzy w bazie Neo4j
+</MudText>
+
+<MudPaper Class="pa-4">
+    <MudGrid>
+        <MudItem xs="12" md="4">
+            <MudPaper Class="pa-4" Elevation="4">
+                <MudText Typo="Typo.h6" GutterBottom="true">
+                    <MudIcon Icon="Icons.Material.Filled.Search" /> Eksploracja Grafu
+                </MudText>
+                
+                <MudTextField @bind-Value="_cypherQuery"
+                             
+                             Immediate="true"
+                             Label="Zapytanie Cypher" 
+                             Variant="Variant.Outlined" 
+                             Lines="4"
+                             FullWidth="true"
+                             Class="mb-3"
+                             Placeholder="MATCH (n) RETURN n LIMIT 10" />
+                
+                <MudButton Variant="Variant.Filled" 
+                          Color="Color.Primary" 
+                          StartIcon="Icons.Material.Filled.PlayArrow"
+                          OnClick="ExecuteCypherQuery"
+                          FullWidth="true">
+                    @if (_isExecutingQuery)
+                    {
+                        <MudProgressCircular Size="Size.Small" Indeterminate="true" Class="mr-2" />
+                        <MudText>Wykonywanie...</MudText>
+                    }
+                    else
+                    {
+                        <MudText>Wykonaj zapytanie</MudText>
+                    }
+                </MudButton>
+            </MudPaper>
+        </MudItem>
+        
+        <!-- prawa kolumna istniejąca -->
+        
+    </MudGrid>
+</MudPaper>
+
+@if (_queryResults.Any())
+{
+    <MudPaper Class="pa-4 mt-4" Elevation="4">
+        <MudText Typo="Typo.h6" GutterBottom="true">
+            <MudIcon Icon="Icons.Material.Filled.TableChart" /> Wyniki zapytania
+        </MudText>
+        
+        <MudDataGrid T="GraphNode" Items="@_queryResults" Filterable="true" SortMode="@SortMode.Multiple">
+            <Columns>
+                <PropertyColumn Property="x => x.Label" Title="Etykieta" />
+                <PropertyColumn Property="x => x.Type" Title="Typ" />
+                <PropertyColumn Property="x => x.Properties" Title="Właściwości">
+                    <CellTemplate>
+                        <MudText Typo="Typo.body2">
+                            @string.Join(", ", context.Item.Properties.Take(3).Select(p => $"{p.Key}: {p.Value}"))
+                            @if (context.Item.Properties.Count > 3)
+                            {
+                                <text>...</text>
+                            }
+                        </MudText>
+                    </CellTemplate>
+                </PropertyColumn>
+                <PropertyColumn Property="x => x.Relationships" Title="Relacje" />
+                <TemplateColumn>
+                    <CellTemplate>
+                        <MudStack Row>
+                            <MudIconButton Icon="Icons.Material.Filled.Visibility" 
+                                          Size="Size.Small" 
+                                          Color="Color.Primary"
+                                          OnClick="() => ViewNodeDetails(context.Item)" />
+                            <MudIconButton Icon="Icons.Material.Filled.Edit" 
+                                          Size="Size.Small" 
+                                          Color="Color.Secondary"
+                                          OnClick="() => EditNode(context.Item)" />
+                        </MudStack>
+                    </CellTemplate>
+                </TemplateColumn>
+            </Columns>
+        </MudDataGrid>
+    </MudPaper>
+}
+
+<MudPaper Class="pa-4 mt-4" Elevation="4">
+    <MudText Typo="Typo.h6" GutterBottom="true">
+        <MudIcon Icon="Icons.Material.Filled.Add" /> Zarządzanie Grafem
+    </MudText>
+    
+    <MudGrid>
+        <MudItem xs="12" class="mb-2">
+            <MudStack Row Spacing="1">
+                <MudButton Variant="Variant.Outlined" Color="Color.Error" StartIcon="@Icons.Material.Filled.Delete" OnClick="ClearGraph">Wyczyść graf</MudButton>
+                <MudButton Variant="Variant.Outlined" Color="Color.Success" StartIcon="@Icons.Material.Filled.AutoGraph" OnClick="BuildGraphFromDocuments">Zbuduj graf z dokumentów</MudButton>
+                <MudButton Variant="Variant.Outlined" Color="Color.Info" StartIcon="@Icons.Material.Filled.Link" OnClick="AutoLinkLatestDocument">Autolink ostatniego dokumentu (LLM)</MudButton>
+                <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.AutoAwesome" OnClick="AutoLinkAllDocuments" Disabled="@_isBatching">@(_isBatching?"Autolink (w toku)...":"Autolink wszystkie dokumenty (LLM)")</MudButton>
+            </MudStack>
+        </MudItem>
+        <MudItem xs="12" md="6">
+            <MudCard Elevation="2">
+                <MudCardHeader>
+                    <CardHeaderContent>
+                        <MudText Typo="Typo.h6">Dodaj węzeł</MudText>
+                    </CardHeaderContent>
+                </MudCardHeader>
+                <MudCardContent>
+                    <MudStack>
+                        <MudTextField @bind-Value="_newNodeLabel"
+                                     
+                                     Immediate="true"
+                                     Label="Etykieta węzła" 
+                                     Variant="Variant.Outlined" />
+                        
+                        <MudSelect T="string" 
+                                  @bind-Value="_newNodeType"
+                                  Label="Typ węzła" 
+                                  Variant="Variant.Outlined">
+                            <MudSelectItem Value="@("Document")">Document</MudSelectItem>
+                            <MudSelectItem Value="@("Concept")">Concept</MudSelectItem>
+                            <MudSelectItem Value="@("Entity")">Entity</MudSelectItem>
+                            <MudSelectItem Value="@("Topic")">Topic</MudSelectItem>
+                        </MudSelect>
+                        
+                        <MudTextField @bind-Value="_newNodeProperties"
+                                     Immediate="true"
+                                     Label="Właściwości (JSON)" 
+                                     Variant="Variant.Outlined" 
+                                     Lines="3"
+                                     Placeholder="{&quot;description&quot;: &quot;opis&quot;, &quot;category&quot;: &quot;kategoria&quot;}" />
+                        
+                        <MudButton Variant="Variant.Filled" 
+                                  Color="Color.Success" 
+                                  StartIcon="Icons.Material.Filled.Add"
+                                  OnClick="AddNode">
+                            Dodaj węzeł
+                        </MudButton>
+                    </MudStack>
+                </MudCardContent>
+            </MudCard>
+        </MudItem>
+        
+        <MudItem xs="12" md="6">
+            <MudCard Elevation="2">
+                <MudCardHeader>
+                    <CardHeaderContent>
+                        <MudText Typo="Typo.h6">Dodaj relację</MudText>
+                    </CardHeaderContent>
+                </MudCardHeader>
+                <MudCardContent>
+                    <MudStack>
+                        <MudTextField @bind-Value="_relationshipFrom"
+                                     
+                                     Immediate="true"
+                                     Label="Z węzła (ID/Label)" 
+                                     Variant="Variant.Outlined" />
+                        
+                        <MudTextField @bind-Value="_relationshipTo"
+                                     
+                                     Immediate="true"
+                                     Label="Do węzła (ID/Label)" 
+                                     Variant="Variant.Outlined" />
+                        
+                        <MudSelect T="string" 
+                                  @bind-Value="_relationshipType"
+                                  Label="Typ relacji" 
+                                  Variant="Variant.Outlined">
+                            <MudSelectItem Value="@("CONTAINS")">CONTAINS</MudSelectItem>
+                            <MudSelectItem Value="@("RELATED_TO")">RELATED_TO</MudSelectItem>
+                            <MudSelectItem Value="@("REFERENCES")">REFERENCES</MudSelectItem>
+                            <MudSelectItem Value="@("SIMILAR_TO")">SIMILAR_TO</MudSelectItem>
+                            <MudSelectItem Value="@("PART_OF")">PART_OF</MudSelectItem>
+                        </MudSelect>
+                        
+                        <MudButton Variant="Variant.Filled" 
+                                  Color="Color.Info" 
+                                  StartIcon="Icons.Material.Filled.Link"
+                                  OnClick="AddRelationship">
+                            Dodaj relację
+                        </MudButton>
+                    </MudStack>
+                </MudCardContent>
+            </MudCard>
+        </MudItem>
+    </MudGrid>
+</MudPaper>
+
+@code {
+    private string _cypherQuery = "MATCH (n) RETURN n LIMIT 10";
+    private bool _isExecutingQuery = false;
+    private List<GraphNode> _queryResults = new();
+    
+    // Statystyki
+    private GraphStatistics _graphStats = new();
+    private bool _isBatching = false;
+    
+    // Dodawanie węzłów
+    private string _newNodeLabel = "";
+    private string _newNodeType = "";
+    private string _newNodeProperties = "";
+    
+    // Dodawanie relacji
+    private string _relationshipFrom = "";
+    private string _relationshipTo = "";
+    private string _relationshipType = "";
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            var ok = await GraphService.TestConnectionAsync();
+            if (!ok)
+            {
+                Snackbar.Add("Brak połączenia z Neo4j. Sprawdź ustawienia w appsettings.json.", Severity.Error);
+                Logger.LogWarning("Neo4j connection test failed on init");
+                return;
+            }
+
+            await LoadGraphStatistics();
+            await LoadInitialNodes();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Błąd inicjalizacji strony Graf");
+            Snackbar.Add($"Błąd inicjalizacji grafu: {ex.Message}", Severity.Error);
+        }
+    }
+
+    private async Task ExecuteCypherQuery()
+    {
+        if (string.IsNullOrWhiteSpace(_cypherQuery))
+        {
+            Snackbar.Add("Wpisz zapytanie Cypher.", Severity.Warning);
+            return;
+        }
+
+        _isExecutingQuery = true;
+        StateHasChanged();
+        try
+        {
+            var ok = await GraphService.TestConnectionAsync();
+            if (!ok)
+            {
+                Snackbar.Add("Brak połączenia z Neo4j.", Severity.Error);
+                return;
+            }
+
+            var result = await GraphService.ExecuteCypherQueryAsync(_cypherQuery);
+            Logger.LogInformation("Cypher executed. Columns: {Columns}; Records: {Count}", string.Join(",", result.Columns), result.TotalRecords);
+
+            if (result.TotalRecords == 0)
+            {
+                Snackbar.Add("Zapytanie nie zwróciło wyników.", Severity.Info);
+            }
+
+            _queryResults = result.Records.Select((rec, idx) => new GraphNode
+            {
+                Id = rec.TryGetValue("id", out var id) ? id?.ToString() ?? idx.ToString() : idx.ToString(),
+                Label = rec.TryGetValue("labels", out var label) ? label?.ToString() ?? "Node" : "Node",
+                Type = rec.TryGetValue("labels", out var type) ? type?.ToString() ?? "Node" : "Node",
+                Properties = rec.ToDictionary(k => k.Key, v => v.Value?.ToString() ?? string.Empty),
+                Relationships = 0
+            }).ToList();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Błąd podczas ExecuteCypherQuery");
+            Snackbar.Add($"Błąd wykonywania zapytania: {ex.Message}", Severity.Error);
+            _queryResults.Clear();
+        }
+        finally
+        {
+            _isExecutingQuery = false;
+            StateHasChanged();
+        }
+    }
+
+    private void SetPredefinedQuery(string query)
+    {
+        _cypherQuery = query;
+    }
+
+    private void GetAllNodesQuery()
+    {
+        _cypherQuery = "MATCH (n) RETURN n LIMIT 20";
+    }
+
+    private void GetDocumentConceptsQuery()
+    {
+        _cypherQuery = "MATCH (d:Document)-[r]->(c:Concept) RETURN d, r, c LIMIT 10";
+    }
+
+    private void GetConceptRelationsQuery()
+    {
+        _cypherQuery = "MATCH (c:Concept)-[r:RELATED_TO]->(c2:Concept) RETURN c, r, c2";
+    }
+
+    private void GetNodeStatsQuery()
+    {
+        _cypherQuery = "MATCH (n) RETURN labels(n) as NodeType, count(n) as NodeCount";
+    }
+
+    private async Task LoadGraphStatistics()
+    {
+        try
+        {
+            var stats = await GraphService.GetGraphStatisticsAsync();
+            _graphStats.TotalNodes = stats.TotalNodes;
+            _graphStats.TotalRelationships = stats.TotalRelationships;
+            _graphStats.NodeTypes = stats.NodeTypeCount.Count;
+            _graphStats.RelationshipTypes = stats.RelationshipTypeCount.Count;
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Błąd podczas pobierania statystyk grafu");
+            Snackbar.Add("Nie udało się pobrać statystyk grafu.", Severity.Warning);
+        }
+    }
+
+    private async Task LoadInitialNodes()
+    {
+        try
+        {
+            var result = await GraphService.ExecuteCypherQueryAsync("MATCH (n) RETURN n LIMIT 10");
+            _queryResults = result.Records.Select((rec, idx) => new GraphNode
+            {
+                Id = rec.TryGetValue("id", out var id) ? id?.ToString() ?? idx.ToString() : idx.ToString(),
+                Label = rec.TryGetValue("labels", out var label) ? label?.ToString() ?? "Node" : "Node",
+                Type = rec.TryGetValue("labels", out var type) ? type?.ToString() ?? "Node" : "Node",
+                Properties = rec.ToDictionary(k => k.Key, v => v.Value?.ToString() ?? string.Empty),
+                Relationships = 0
+            }).ToList();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Błąd podczas ładowania początkowych węzłów");
+            Snackbar.Add("Nie udało się załadować węzłów startowych.", Severity.Warning);
+        }
+    }
+
+    private List<GraphNode> GenerateMockGraphResults(string query)
+    {
+        var results = new List<GraphNode>();
+        var random = new Random();
+        
+        if (query.ToLower().Contains("document"))
+        {
+            results.AddRange(new[]
+            {
+                new GraphNode { Id = "d1", Label = "API Guide", Type = "Document", Properties = new Dictionary<string, string> { {"format", "PDF"} }, Relationships = random.Next(1, 10) },
+                new GraphNode { Id = "d2", Label = "User Manual", Type = "Document", Properties = new Dictionary<string, string> { {"version", "2.1"} }, Relationships = random.Next(1, 10) }
+            });
+        }
+        
+        if (query.ToLower().Contains("concept"))
+        {
+            results.AddRange(new[]
+            {
+                new GraphNode { Id = "c1", Label = "Machine Learning", Type = "Concept", Properties = new Dictionary<string, string> { {"field", "AI"} }, Relationships = random.Next(1, 15) },
+                new GraphNode { Id = "c2", Label = "Data Processing", Type = "Concept", Properties = new Dictionary<string, string> { {"category", "ETL"} }, Relationships = random.Next(1, 15) }
+            });
+        }
+        
+        // Dodaj kilka podstawowych wyników dla każdego zapytania
+        for (int i = 0; i < random.Next(3, 8); i++)
+        {
+            results.Add(new GraphNode
+            {
+                Id = $"n{i}",
+                Label = $"Node {i + 1}",
+                Type = new[] { "Document", "Concept", "Entity", "Topic" }[random.Next(4)],
+                Properties = new Dictionary<string, string> { {"property", $"value{i}"} },
+                Relationships = random.Next(1, 20)
+            });
+        }
+        
+        return results;
+    }
+
+    private Color GetRandomColor(int index)
+    {
+        var colors = new[] { Color.Primary, Color.Secondary, Color.Tertiary, Color.Success, Color.Info, Color.Warning };
+        return colors[index % colors.Length];
+    }
+
+    private async Task AddNode()
+    {
+        if (string.IsNullOrWhiteSpace(_newNodeLabel) || string.IsNullOrWhiteSpace(_newNodeType))
+        {
+            Snackbar.Add("Podaj etykietę i typ węzła.", Severity.Warning);
+            return;
+        }
+
+        Dictionary<string, object> metadata = new();
+        if (!string.IsNullOrWhiteSpace(_newNodeProperties))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(_newNodeProperties);
+                foreach (var p in doc.RootElement.EnumerateObject())
+                {
+                    metadata[p.Name] = p.Value.ToString();
+                }
+            }
+            catch
+            {
+                Snackbar.Add("Właściwości muszą być w formacie JSON.", Severity.Warning);
+            }
+        }
+
+        try
+        {
+            var docModel = new Document { Id = Guid.NewGuid(), Title = _newNodeLabel, Content = _newNodeProperties ?? string.Empty, FileType = _newNodeType, CreatedAt = DateTime.UtcNow, Metadata = metadata };
+            var ok = await GraphService.AddDocumentNodeAsync(docModel);
+            if (ok)
+            {
+                Snackbar.Add("Węzeł dodany.", Severity.Success);
+                await LoadGraphStatistics();
+                await LoadInitialNodes();
+            }
+            else
+            {
+                Snackbar.Add("Nie udało się dodać węzła.", Severity.Error);
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Błąd podczas dodawania węzła");
+            Snackbar.Add($"Błąd dodawania węzła: {ex.Message}", Severity.Error);
+        }
+    }
+
+    private async Task AddRelationship()
+    {
+        if (string.IsNullOrWhiteSpace(_relationshipFrom) || string.IsNullOrWhiteSpace(_relationshipTo) || string.IsNullOrWhiteSpace(_relationshipType))
+        {
+            Snackbar.Add("Podaj identyfikatory węzłów oraz typ relacji.", Severity.Warning);
+            return;
+        }
+
+        try
+        {
+            var ok = await GraphService.CreateRelationshipAsync(_relationshipFrom, _relationshipTo, _relationshipType);
+            if (ok)
+            {
+                Snackbar.Add("Relacja dodana.", Severity.Success);
+                await LoadGraphStatistics();
+                await LoadInitialNodes();
+            }
+            else
+            {
+                Snackbar.Add("Nie udało się dodać relacji.", Severity.Error);
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Błąd podczas dodawania relacji");
+            Snackbar.Add($"Błąd dodawania relacji: {ex.Message}", Severity.Error);
+        }
+    }
+
+    private async Task ClearGraph()
+    {
+        try
+        {
+            var ok = await GraphService.ClearGraphAsync();
+            if (ok)
+            {
+                Snackbar.Add("Wyczyszczono graf.", Severity.Success);
+                await LoadGraphStatistics();
+                _queryResults.Clear();
+            }
+            else
+            {
+                Snackbar.Add("Nie udało się wyczyścić grafu.", Severity.Error);
+            }
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"Błąd czyszczenia grafu: {ex.Message}", Severity.Error);
+        }
+    }
+
+    private async Task BuildGraphFromDocuments()
+    {
+        try
+        {
+            // Prosty pipeline: pobierz dokumenty z RAG i buduj graf
+            var docs = await RAG.GetDocumentsAsync(0, 200);
+            var ok = await GraphService.BuildKnowledgeGraphAsync(docs);
+            if (ok)
+            {
+                Snackbar.Add($"Zbudowano graf z {docs.Count} dokumentów.", Severity.Success);
+                await LoadGraphStatistics();
+                await LoadInitialNodes();
+            }
+            else
+            {
+                Snackbar.Add("Nie udało się zbudować grafu.", Severity.Error);
+            }
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"Błąd budowy grafu: {ex.Message}", Severity.Error);
+        }
+    }
+
+    private async Task AutoLinkLatestDocument()
+    {
+        try
+        {
+            var docs = await RAG.GetDocumentsAsync(0, 1);
+            if (docs.Count == 0)
+            {
+                Snackbar.Add("Brak dokumentów do autolinkowania.", Severity.Info);
+                return;
+            }
+            var doc = docs[0];
+            var created = await RAG.AutoLinkDocumentInGraphAsync(doc.Id, 0.6);
+            Snackbar.Add($"Autolink LLM: dodano {created} relacji dla '{doc.Title}'.", created > 0 ? Severity.Success : Severity.Info);
+            await LoadGraphStatistics();
+            await LoadInitialNodes();
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"Błąd autolinkowania: {ex.Message}", Severity.Error);
+        }
+    }
+
+    private void SelectNode(GraphNode node)
+    {
+        Snackbar.Add($"Wybrano węzeł: {node.Label} ({node.Type})", Severity.Info);
+    }
+
+    private async Task ViewNodeDetails(GraphNode node)
+    {
+        var json = JsonSerializer.Serialize(node.Properties);
+        Snackbar.Add($"Szczegóły: {json}", Severity.Info);
+        await Task.CompletedTask;
+    }
+
+    private async Task AutoLinkAllDocuments()
+    {
+        if (_isBatching) return;
+        _isBatching = true;
+        try
+        {
+            var all = await RAG.GetDocumentsAsync(0, 500);
+            int totalCreated = 0;
+            foreach (var d in all)
+            {
+                var created = await RAG.AutoLinkDocumentInGraphAsync(d.Id, 0.6);
+                totalCreated += created;
+            }
+            Snackbar.Add($"Autolink wszystkich: dodano {totalCreated} relacji.", Severity.Success);
+            await LoadGraphStatistics();
+            await LoadInitialNodes();
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"Błąd batch autolink: {ex.Message}", Severity.Error);
+        }
+        finally
+        {
+            _isBatching = false;
+        }
+    }
+
+    private async Task EditNode(GraphNode node)
+    {
+        // Prosty przykład: dopisz właściwość "updatedAt"
+        try
+        {
+            node.Properties["updatedAt"] = DateTime.UtcNow.ToString("O");
+            Snackbar.Add("Zaktualizowano (local) właściwości węzła.", Severity.Success);
+            await Task.CompletedTask;
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"Błąd edycji: {ex.Message}", Severity.Error);
+        }
+    }
+
+    public class GraphNode
+    {
+        public string Id { get; set; } = "";
+        public string Label { get; set; } = "";
+        public string Type { get; set; } = "";
+        public Dictionary<string, string> Properties { get; set; } = new();
+        public int Relationships { get; set; }
+    }
+
+    public class GraphStatistics
+    {
+        public int TotalNodes { get; set; }
+        public int TotalRelationships { get; set; }
+        public int NodeTypes { get; set; }
+        public int RelationshipTypes { get; set; }
+    }
+}
+

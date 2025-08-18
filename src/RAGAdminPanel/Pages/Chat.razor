@@ -1,0 +1,865 @@
+@page "/chat"
+@using RAGAdminPanel.Services
+@using RAGAdminPanel.Models
+@inject IRAGService RAG
+@inject IJSRuntime JS
+@inject IChatConversationService ChatDb
+@using Markdig
+@using System.Text.Json
+@using System.Text.Json.Nodes
+
+@using Microsoft.Extensions.Options
+@using RAGAdminPanel.Configuration
+@inject IOptions<RAGConfiguration> RagConfig
+@inject RAGAdminPanel.Services.IConfigurationManager ConfigManager
+@inject ISettingsService SettingsService
+@inject HttpClient Http
+@inject MudBlazor.ISnackbar Snackbar
+
+<MudGrid>
+    <MudItem xs="12" md="4">
+        <MudPaper Class="pa-3" Elevation="1">
+            <MudStack Spacing="1">
+                <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center">
+                    <MudText Typo="Typo.h6">Konwersacje</MudText>
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" OnClick="HandleNewConversation">Nowa</MudButton>
+                </MudStack>
+                <MudDivider />
+                <MudList Dense="true" T="ChatConversation">
+                    @foreach (var c in _conversations.OrderByDescending(c=>c.UpdatedAt))
+                    {
+                        <MudListItem T="ChatConversation" OnClick="(()=>SelectConversation(c.Id))">
+                            <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="1" Class="w-100">
+                                @if (_editingId == c.Id)
+                                {
+                                    <MudTextField @bind-Value="c.Title" Immediate="true" />
+                                    <MudIconButton Icon="@Icons.Material.Filled.Check" Color="Color.Success" Size="Size.Small" OnClick="(()=>StopEditing(true))" />
+                                }
+                                else
+                                {
+                                    <MudText Typo="Typo.body2" Class="@(_activeId==c.Id?"mud-primary-text":"")">@c.Title</MudText>
+                                }
+                                <MudSpacer />
+                                <MudIconButton Icon="@Icons.Material.Filled.Edit" Size="Size.Small" OnClick="(()=>StartEditing(c.Id))" />
+                                <MudIconButton Icon="@Icons.Material.Filled.Delete" Color="Color.Error" Size="Size.Small" OnClick="(()=>DeleteConversation(c.Id))" />
+                            </MudStack>
+                        </MudListItem>
+                    }
+                </MudList>
+            </MudStack>
+        </MudPaper>
+    </MudItem>
+    <MudItem xs="12" md="8">
+        <MudPaper Class="pa-4" Elevation="1">
+            <MudText Typo="Typo.h5">Chat (RAG)</MudText>
+            <MudDivider Class="my-2" />
+
+            <MudStack Spacing="2">
+                @if (!IsProviderConfigured(_selectedProvider))
+                {
+                    <MudAlert Severity="Severity.Warning" Variant="Variant.Outlined">
+                        Brak skonfigurowanego klucza API dla providera <b>@_selectedProvider</b>. Przejdź do ustawień, aby dodać API key.
+                    </MudAlert>
+                }
+                <div id="chat-scroll" style="max-height: 50vh; overflow:auto; border: 1px solid var(--mud-palette-lines-default); padding:8px; border-radius:4px;">
+                    @foreach (var (msg, idx) in _activeMessages.Select((m,i)=>(m,i)))
+                    {
+                        <div style="margin-bottom:8px;">
+                            <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="1">
+                                <b>@(msg.Role == MessageRole.User ? "Ty" : "Asystent"):</b>
+                                <MudSpacer />
+                                <MudIconButton Icon="@Icons.Material.Filled.Delete" Size="Size.Small" OnClick="(()=>DeleteMessage(idx))" />
+                            </MudStack>
+                            @if (msg.Role == MessageRole.Assistant)
+                            {
+                                <MudPaper Class="pa-2" Elevation="0">
+                                    @((MarkupString)Markdown.ToHtml(msg.Content ?? string.Empty))
+                                    @if (idx == _activeMessages.Count - 1 && _lastSources.Any())
+                                    {
+                                        <MudDivider Class="my-2" />
+                                        <MudText Typo="Typo.subtitle2">Źródła</MudText>
+                                        <MudList Dense="true" T="SearchResultItem">
+                                            @foreach (var s in _lastSources.Take(3))
+                                            {
+                                                <MudListItem T="SearchResultItem">
+                                                    <MudStack Spacing="1">
+                                                        <MudText Typo="Typo.body2"><b>@s.DocumentTitle</b></MudText>
+                                                        <MudText Typo="Typo.caption">Podobieństwo: @s.SimilarityScore.ToString("F2")</MudText>
+                                                         <MudText Typo="Typo.caption">@((s.Content ?? string.Empty).Substring(0, Math.Min(160, (s.Content ?? string.Empty).Length)))...</MudText>
+                                                    </MudStack>
+                                                </MudListItem>
+                                            }
+                                        </MudList>
+                                    }
+                                </MudPaper>
+                            }
+                            else
+                            {
+                                <div>@msg.Content</div>
+                            }
+                        </div>
+                    }
+                    @if (_isLoading)
+                    {
+                        <em>Generowanie odpowiedzi…</em>
+                        @if (!string.IsNullOrEmpty(_streamBuffer))
+                        {
+                            <div style="margin-top:4px; opacity:0.8;">
+                                @((MarkupString)Markdown.ToHtml(_streamBuffer))
+                            </div>
+                        }
+                    }
+                </div>
+
+                <MudTextField @bind-Value="_input" Label="Napisz wiadomość" Variant="Variant.Outlined" Lines="2" />
+                <MudStack Row="true" Spacing="1" AlignItems="AlignItems.Center">
+                    <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="SendAsync" Disabled="string.IsNullOrWhiteSpace(_input) || _isLoading">Wyślij</MudButton>
+                    <MudButton Color="Color.Error" Variant="Variant.Text" OnClick="StopAsync" Disabled="!_isLoading">Stop</MudButton>
+                    <MudButton Variant="Variant.Text" OnClick="Clear" Disabled="_isLoading">Wyczyść</MudButton>
+                    <MudSpacer />
+                    <MudSelect T="string" Label="Model" @bind-Value="_selectedModel" Dense="true" Variant="Variant.Outlined" Style="min-width:220px">
+                        @foreach (var m in GetModelsForProvider(_selectedProvider))
+                        {
+                            <MudSelectItem T="string" Value="@m.Value">@m.Label</MudSelectItem>
+                        }
+                    </MudSelect>
+                    <MudSelect T="string" Label="Provider" @bind-Value="_selectedProvider" Dense="true" Variant="Variant.Outlined" Style="min-width:180px" Class="ml-2">
+                        @foreach (var p in _availableProviders)
+                        {
+                            <MudSelectItem T="string" Value="@p">@p</MudSelectItem>
+                        }
+                    </MudSelect>
+                    <MudNumericField @bind-Value="_chatEfSearch" Label="ef_search" Variant="Variant.Outlined" Min="8" Max="512" Class="ml-2" Style="width:140px" />
+                </MudStack>
+
+                
+            </MudStack>
+        </MudPaper>
+    </MudItem>
+</MudGrid>
+
+@code {
+    private string _input = string.Empty;
+    private bool _isLoading;
+    private List<ConversationMessage> _activeMessages => _conversations.FirstOrDefault(c=>c.Id==_activeId)?.Messages ?? _empty;
+    private readonly List<ConversationMessage> _empty = new();
+    private string _streamBuffer = string.Empty;
+    private CancellationTokenSource? _streamCts;
+    private List<SearchResultItem> _lastSources = new();
+    private bool _scrollOnRender;
+    private const string StorageKey = "rag_chat_conversations_v1"; // legacy key (nieużywany po migracji)
+    private const string SettingsStorageKey = "rag_ui_settings_v1"; // legacy
+    private List<ChatConversation> _conversations = new();
+    private string? _activeId;
+    private string? _editingId;
+
+    // Model/provider selection
+    private string _selectedModel
+    {
+        get => _selectedModelBacking;
+        set
+        {
+            _selectedModelBacking = value;
+            _ = SaveChatPrefsAsync();
+        }
+    }
+    private string _selectedProvider
+    {
+        get => _selectedProviderBacking;
+        set
+        {
+            _selectedProviderBacking = value;
+            _ = SaveChatPrefsAsync();
+        }
+    }
+    private string _selectedModelBacking = "gpt-4o";
+    private string _selectedProviderBacking = "OpenAI";
+    private readonly string[] _availableProviders = new[] { "OpenAI", "AzureOpenAI", "GoogleGemini", "Anthropic", "xAI", "Cohere", "OpenRouter", "Ollama" };
+    private readonly Dictionary<string, (string Label, string Value)[]> _modelsByProvider = new()
+    {
+        ["OpenAI"] = new[]
+        {
+            ("OpenAI • GPT-4o", "gpt-4o"),
+            ("OpenAI • GPT-4o mini", "gpt-4o-mini")
+        },
+        ["AzureOpenAI"] = new[]
+        {
+            ("Azure OpenAI • gpt-4o (deployment)", "gpt-4o")
+        },
+        ["GoogleGemini"] = new[]
+        {
+            ("Gemini • 2.5 Pro", "gemini-2.5-pro"),
+            ("Gemini • 1.5 Pro", "gemini-1.5-pro"),
+            ("Gemini • 1.5 Flash", "gemini-1.5-flash")
+        },
+        ["Anthropic"] = new[]
+        {
+            ("Claude • Sonnet 4.0", "claude-4-sonnet"),
+            ("Claude • Opus 4.1", "claude-4.1-opus"),
+            ("Claude 3.7 Sonnet", "claude-3.7-sonnet"),
+            ("Claude 3.5 Haiku", "claude-3.5-haiku")
+        },
+        ["xAI"] = new[]
+        {
+            ("xAI • Grok 4", "grok-4"),
+            ("xAI • Grok 3", "grok-3")
+        },
+        ["Cohere"] = new[]
+        {
+            ("Cohere • Command R+", "command-r-plus")
+        },
+        ["Ollama"] = new[]
+        {
+            ("Ollama • llama3.1", "llama3.1"),
+            ("Ollama • qwen2.5", "qwen2.5"),
+            ("Ollama • mistral-nemo", "mistral-nemo"),
+        },
+        ["OpenRouter"] = Array.Empty<(string Label, string Value)>()
+    };
+    private int _chatEfSearch = 100;
+
+    // Cache modeli OpenRouter (wspólny dla wszystkich instancji komponentu)
+    private static (DateTime fetchedAt, (string Label, string Value)[] list)? _openRouterModelCache;
+    private static readonly TimeSpan OpenRouterModelsTtl = TimeSpan.FromHours(12);
+
+    private sealed class ChatConversation
+    {
+        public string Id { get; set; } = Guid.NewGuid().ToString();
+        public string Title { get; set; } = "Nowa konwersacja";
+        public List<ConversationMessage> Messages { get; set; } = new();
+        public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
+    }
+
+    private async Task SendAsync()
+    {
+        Console.WriteLine($"Chat.SendAsync: Rozpoczynam z providerem {_selectedProvider} i modelem {_selectedModel}");
+        var text = _input?.Trim();
+        if (string.IsNullOrWhiteSpace(text)) return;
+        if (!IsProviderConfigured(_selectedProvider))
+        {
+            Snackbar.Add($"Provider {_selectedProvider} nie jest skonfigurowany. Uzupełnij API key w Ustawieniach.", MudBlazor.Severity.Error);
+            return;
+        }
+        _input = string.Empty;
+
+        EnsureActive();
+        var conv = _conversations.First(c=>c.Id==_activeId);
+        conv.Messages.Add(new ConversationMessage { Role = MessageRole.User, Content = text, Timestamp = DateTime.UtcNow });
+        conv.UpdatedAt = DateTime.UtcNow;
+        await PersistAsync();
+        _isLoading = true;
+        _lastSources.Clear();
+        _streamCts = new CancellationTokenSource();
+        StateHasChanged();
+        await ScrollToBottomSafelyAsync();
+
+        try
+        {
+            // Streaming: na razie pseudo-stream z podziałem na zdania/akapit
+            // Streamuj odpowiedź jeśli możliwe (backend obsługuje async stream)
+            _streamBuffer = string.Empty;
+            
+            Console.WriteLine($"Chat.SendAsync: Wywołuję BuildRagOptionsAsync()...");
+            var ragOptions = await BuildRagOptionsAsync();
+            Console.WriteLine($"Chat.SendAsync: RAGOptions utworzone, wywołuję RAG.QueryWithConversationStreamAsync...");
+            
+            await foreach (var chunk in RAG.QueryWithConversationStreamAsync(text, conv.Messages.ToList(), ragOptions, _streamCts.Token))
+            {
+                _streamBuffer += chunk;
+                StateHasChanged();
+                await ScrollToBottomSafelyAsync();
+            }
+            var assistant = _streamBuffer;
+            if (string.IsNullOrWhiteSpace(assistant)) assistant = "(brak odpowiedzi)";
+            conv.Messages.Add(new ConversationMessage { Role = MessageRole.Assistant, Content = assistant, Timestamp = DateTime.UtcNow });
+            _streamBuffer = string.Empty;
+            conv.UpdatedAt = DateTime.UtcNow;
+            if (conv.Title == "Nowa konwersacja" && !string.IsNullOrWhiteSpace(text))
+            {
+                conv.Title = text.Length > 40 ? text.Substring(0, 40) + "…" : text;
+            }
+            await PersistAsync();
+
+            // Po zakończeniu generowania pobierz najlepsze źródła (szybko, bez kontekstu)
+            try
+            {
+                var search = await RAG.SearchDocumentsAsync(text, new SearchOptions { MaxResults = 3, IncludeContext = false, UseReranking = true });
+                _lastSources = search.Results.Take(3).ToList();
+                StateHasChanged();
+                await ScrollToBottomSafelyAsync();
+            }
+            catch { /* nie blokuj UI */ }
+        }
+        catch (Exception ex)
+        {
+            conv.Messages.Add(new ConversationMessage { Role = MessageRole.Assistant, Content = $"Błąd: {ex.Message}", Timestamp = DateTime.UtcNow });
+            conv.UpdatedAt = DateTime.UtcNow;
+            await PersistAsync();
+        }
+        finally
+        {
+            _isLoading = false;
+            _streamCts?.Dispose();
+            _streamCts = null;
+        }
+    }
+
+    private Task StopAsync()
+    {
+        _streamCts?.Cancel();
+        return Task.CompletedTask;
+    }
+
+    private void Clear()
+    {
+        if (_activeId is null) return;
+        var conv = _conversations.FirstOrDefault(c=>c.Id==_activeId);
+        if (conv is null) return;
+        conv.Messages.Clear();
+        conv.UpdatedAt = DateTime.UtcNow;
+        _ = PersistAsync();
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            Console.WriteLine("Chat OnInitializedAsync - Start");
+            
+            Console.WriteLine("Chat OnInitializedAsync - Loading preferences");
+            await LoadChatPrefsAsync();
+            Console.WriteLine("Chat OnInitializedAsync - Preferences loaded");
+            
+            // Uwaga: pobieranie listy modeli z OpenRouter przeniesione do OnAfterRenderAsync(firstRender)
+            // aby nie blokować prerenderowania SSR
+            
+            Console.WriteLine("Chat OnInitializedAsync - Loading conversations from DB");
+            var items = await ChatDb.GetConversationsAsync();
+            Console.WriteLine($"Chat OnInitializedAsync - Loaded {items?.Count ?? 0} conversations");
+            
+            if (items is not null && items.Count > 0)
+            {
+                Console.WriteLine("Chat OnInitializedAsync - Processing conversations");
+                _conversations = items.Select(e => new ChatConversation
+                {
+                    Id = e.Id.ToString(),
+                    Title = e.Title,
+                    Messages = System.Text.Json.JsonSerializer.Deserialize<List<ConversationMessage>>(e.MessagesJson) ?? new List<ConversationMessage>(),
+                    UpdatedAt = e.UpdatedAt
+                }).ToList();
+                _activeId = _conversations.OrderByDescending(c=>c.UpdatedAt).First().Id;
+                _scrollOnRender = true;
+                Console.WriteLine("Chat OnInitializedAsync - Conversations processed");
+            }
+            else
+            {
+                Console.WriteLine("Chat OnInitializedAsync - Creating new conversation");
+                await NewConversation();
+                _scrollOnRender = true;
+                Console.WriteLine("Chat OnInitializedAsync - New conversation created");
+            }
+            
+            Console.WriteLine("Chat OnInitializedAsync - Complete");
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"BŁĄD w Chat OnInitializedAsync: {ex.Message}");
+            Console.WriteLine($"Stack trace: {ex.StackTrace}");
+            
+            // Fallback - utwórz pustą konwersację
+            try
+            {
+                _conversations.Clear();
+                await NewConversation();
+                Console.WriteLine("Chat OnInitializedAsync - Fallback complete");
+            }
+            catch (Exception fallbackEx)
+            {
+                Console.WriteLine($"BŁĄD w fallback: {fallbackEx.Message}");
+            }
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            // W pierwszym renderze całkowicie pomijamy JavaScript
+            _scrollOnRender = false;
+            // Tymczasowo wyłączone pobieranie listy modeli OpenRouter (problemy z pierwszym renderem)
+            return;
+        }
+        
+        if (_scrollOnRender)
+        {
+            await ScrollToBottomSafelyAsync();
+            _scrollOnRender = false;
+        }
+    }
+
+    private async Task ScrollToBottomSafelyAsync()
+    {
+        try
+        {
+            // Sprawdź czy Blazor jest gotowy
+            if (JS == null) return;
+            
+            // Poczekaj na pełną inicjalizację
+            await Task.Delay(100);
+            
+            // Sprawdź czy element istnieje przed wywołaniem JS
+            var elementExists = await JS.InvokeAsync<bool>("eval", "document.getElementById('chat-scroll') !== null");
+            if (!elementExists) return;
+            
+            // Sprawdź czy funkcja chatScroll istnieje
+            var functionExists = await JS.InvokeAsync<bool>("eval", "typeof window.chatScroll !== 'undefined' && typeof window.chatScroll.scrollToBottom === 'function'");
+            if (!functionExists) return;
+            
+            // Dopiero teraz wywołaj scrollowanie
+            await JS.InvokeVoidAsync("chatScroll.scrollToBottom", "chat-scroll");
+        }
+        catch (Exception ex)
+        {
+            // Tylko log, nie przerwaj działania
+            Console.WriteLine($"Safe scroll error: {ex.Message}");
+        }
+    }
+
+    private async Task PersistAsync()
+    {
+        if (_activeId is null) return;
+        var conv = _conversations.First(c=>c.Id==_activeId);
+        var guid = Guid.Parse(conv.Id);
+        var json = System.Text.Json.JsonSerializer.Serialize(conv.Messages);
+        await ChatDb.UpdateConversationAsync(guid, conv.Title, json);
+    }
+
+    private async Task<RAGOptions> BuildRagOptionsAsync()
+    {
+        var opts = new RAGOptions();
+        opts.Mode = RAGMode.Conversational;
+        opts.LLMOptions.UseStreaming = true;
+        opts.LLMOptions.Language = "pl";
+        // przekazujemy wybrane informacje o modelu do metadanych, backend może to wykorzystać
+        opts.QueryMetadata["chatModel"] = _selectedModel;
+        opts.QueryMetadata["provider"] = _selectedProvider;
+        opts.QueryMetadata["ef_search"] = _chatEfSearch;
+
+        // Ładuj API key z UI Settings dla wybranego providera
+        try
+        {
+            Console.WriteLine($"Chat: Sprawdzam UI Settings dla providera {_selectedProvider}");
+            var settings = await SettingsService.GetUiSettingsAsync("default");
+            Console.WriteLine($"Chat: Settings loaded - Data: {(settings?.Data != null ? "EXISTS" : "NULL")}");
+            
+            if (settings != null && !string.IsNullOrWhiteSpace(settings.Data))
+            {
+                var root = JsonNode.Parse(settings.Data) as JsonObject;
+                if (root != null)
+                {
+                    Console.WriteLine($"Chat: Parsed JSON root - Keys: {string.Join(", ", root.Select(kv => kv.Key))}");
+                    
+                    // Przekaż odpowiedni API key w zależności od wybranego providera (priorytet: Chat* → ogólne → appsettings)
+                    string? apiKey = _selectedProvider switch
+                    {
+                        "OpenAI" => root["ChatOpenAIApiKey"]?.GetValue<string>()
+                                       ?? root["OpenAIApiKey"]?.GetValue<string>(),
+                        "GoogleGemini" => root["ChatGeminiApiKey"]?.GetValue<string>()
+                                         ?? root["GeminiApiKey"]?.GetValue<string>(),
+                        "Anthropic" => root["ChatAnthropicApiKey"]?.GetValue<string>()
+                                       ?? root["AnthropicApiKey"]?.GetValue<string>(),
+                        "AzureOpenAI" => root["ChatAzureApiKey"]?.GetValue<string>()
+                                         ?? root["AzureApiKey"]?.GetValue<string>(),
+                        "xAI" => root["ChatXaiApiKey"]?.GetValue<string>()
+                                   ?? root["XaiApiKey"]?.GetValue<string>(),
+                        "Cohere" => root["ChatCohereApiKey"]?.GetValue<string>()
+                                     ?? root["CohereApiKey"]?.GetValue<string>(),
+                        "OpenRouter" => root["ChatOpenRouterApiKey"]?.GetValue<string>()
+                                         ?? root["OpenRouterApiKey"]?.GetValue<string>(),
+                        _ => null
+                    };
+
+                    Console.WriteLine($"Chat: API Key for {_selectedProvider}: {(string.IsNullOrWhiteSpace(apiKey) ? "EMPTY/NULL" : "EXISTS")}");
+
+                    if (!string.IsNullOrWhiteSpace(apiKey))
+                    {
+                        opts.QueryMetadata["llm_api_key_override"] = apiKey;
+                        Console.WriteLine($"Chat: ✅ Przekazano API key dla providera {_selectedProvider}");
+                    }
+                    else
+                    {
+                        Console.WriteLine($"Chat: ❌ Brak API key dla providera {_selectedProvider}");
+                    }
+
+                    // Dla Azure OpenAI przekaż także endpoint
+                    if (_selectedProvider == "AzureOpenAI")
+                    {
+                        var endpoint = root["ChatAzureEndpoint"]?.GetValue<string>()
+                                       ?? root["AzureEndpoint"]?.GetValue<string>();
+                        if (!string.IsNullOrWhiteSpace(endpoint))
+                        {
+                            opts.QueryMetadata["llm_base_url_override"] = endpoint;
+                            Console.WriteLine($"Chat: Przekazano endpoint dla Azure: {endpoint}");
+                        }
+                    }
+                }
+                else
+                {
+                    Console.WriteLine("Chat: ❌ Nie udało się sparsować JSON root");
+                }
+            }
+            else
+            {
+                Console.WriteLine("Chat: ❌ Brak danych w UI Settings");
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Chat: ❌ Błąd przy ładowaniu API key z UI Settings: {ex.Message}");
+            Console.WriteLine($"Chat: Stack trace: {ex.StackTrace}");
+        }
+
+        // Fallback do appsettings.json (RagConfig) jeśli nadal brak klucza/endpointu
+        if (!opts.QueryMetadata.ContainsKey("llm_api_key_override") || string.IsNullOrWhiteSpace(opts.QueryMetadata["llm_api_key_override"]?.ToString()))
+        {
+            var cfg = RagConfig?.Value;
+            if (cfg != null)
+            {
+                switch (_selectedProvider)
+                {
+                    case "OpenAI":
+                        if (!string.IsNullOrWhiteSpace(cfg.OpenAI.ApiKey))
+                        {
+                            opts.QueryMetadata["llm_api_key_override"] = cfg.OpenAI.ApiKey;
+                            opts.QueryMetadata["llm_base_url_override"] = cfg.OpenAI.BaseUrl;
+                            Console.WriteLine("Chat: Fallback do appsettings dla OpenAI");
+                        }
+                        break;
+                    case "GoogleGemini":
+                        if (!string.IsNullOrWhiteSpace(cfg.GoogleGemini.ApiKey))
+                        {
+                            opts.QueryMetadata["llm_api_key_override"] = cfg.GoogleGemini.ApiKey;
+                            opts.QueryMetadata["llm_base_url_override"] = cfg.GoogleGemini.BaseUrl;
+                            Console.WriteLine("Chat: Fallback do appsettings dla GoogleGemini");
+                        }
+                        break;
+                    case "Anthropic":
+                        if (!string.IsNullOrWhiteSpace(cfg.Anthropic.ApiKey))
+                        {
+                            opts.QueryMetadata["llm_api_key_override"] = cfg.Anthropic.ApiKey;
+                            opts.QueryMetadata["llm_base_url_override"] = cfg.Anthropic.BaseUrl;
+                            Console.WriteLine("Chat: Fallback do appsettings dla Anthropic");
+                        }
+                        break;
+                    case "AzureOpenAI":
+                        if (!string.IsNullOrWhiteSpace(cfg.AzureOpenAI.ApiKey) && !string.IsNullOrWhiteSpace(cfg.AzureOpenAI.Endpoint))
+                        {
+                            opts.QueryMetadata["llm_api_key_override"] = cfg.AzureOpenAI.ApiKey;
+                            opts.QueryMetadata["llm_base_url_override"] = cfg.AzureOpenAI.Endpoint;
+                            Console.WriteLine("Chat: Fallback do appsettings dla AzureOpenAI");
+                        }
+                        break;
+                    case "xAI":
+                        if (!string.IsNullOrWhiteSpace(cfg.xAI.ApiKey))
+                        {
+                            opts.QueryMetadata["llm_api_key_override"] = cfg.xAI.ApiKey;
+                            opts.QueryMetadata["llm_base_url_override"] = cfg.xAI.BaseUrl;
+                            Console.WriteLine("Chat: Fallback do appsettings dla xAI");
+                        }
+                        break;
+                    case "Cohere":
+                        if (!string.IsNullOrWhiteSpace(cfg.Cohere.ApiKey))
+                        {
+                            opts.QueryMetadata["llm_api_key_override"] = cfg.Cohere.ApiKey;
+                            opts.QueryMetadata["llm_base_url_override"] = cfg.Cohere.BaseUrl;
+                            Console.WriteLine("Chat: Fallback do appsettings dla Cohere");
+                        }
+                        break;
+                    case "OpenRouter":
+                        if (!string.IsNullOrWhiteSpace(cfg.OpenRouter.ApiKey))
+                        {
+                            opts.QueryMetadata["llm_api_key_override"] = cfg.OpenRouter.ApiKey;
+                            opts.QueryMetadata["llm_base_url_override"] = cfg.OpenRouter.BaseUrl;
+                            Console.WriteLine("Chat: Fallback do appsettings dla OpenRouter");
+                        }
+                        break;
+                }
+            }
+        }
+
+        // Ustaw też jawnie provider/model override na podstawie wyboru w UI
+        opts.QueryMetadata["llm_provider_override"] = _selectedProvider;
+        opts.QueryMetadata["llm_model_override"] = _selectedModel;
+
+        return opts;
+    }
+
+    private bool IsProviderConfigured(string provider)
+    {
+        try
+        {
+            var providerKey = provider.ToLower() switch
+            {
+                "openai" => "openai",
+                "azureopenai" => "azureopenai",
+                "googlegemini" => "googlegemini",
+                "anthropic" => "anthropic",
+                "xai" => "xai",
+                "cohere" => "cohere",
+                "openrouter" => "openrouter",
+                "ollama" => "ollama",
+                _ => provider.ToLower()
+            };
+            
+            var config = ConfigManager.GetProviderConfigAsync(providerKey).GetAwaiter().GetResult();
+            
+            return provider switch
+            {
+                "OpenAI" => config.HasApiKey,
+                "AzureOpenAI" => config.HasApiKey && config.HasBaseUrl,
+                "GoogleGemini" => config.HasApiKey,
+                "Anthropic" => config.HasApiKey,
+                "xAI" => config.HasApiKey,
+                "Cohere" => config.HasApiKey,
+                "OpenRouter" => config.HasApiKey,
+                "Ollama" => config.HasBaseUrl,
+                _ => true
+            };
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private sealed class PersistedSettings
+    {
+        public string ChatProvider { get; set; } = "OpenAI";
+        public string ChatOpenAIModel { get; set; } = "gpt-4o";
+        public string ChatAzureDeployment { get; set; } = "gpt-4o";
+        public string ChatGeminiModel { get; set; } = "gemini-2.5-pro";
+        public string ChatAnthropicModel { get; set; } = "claude-3.7-sonnet";
+        public string ChatXaiModel { get; set; } = "grok-4";
+        public string ChatCohereModel { get; set; } = "command-r-plus";
+    }
+
+    private async Task EnsureOpenRouterModelsAsync()
+    {
+        try
+        {
+            var cfg = RagConfig?.Value;
+            if (cfg is null || string.IsNullOrWhiteSpace(cfg.OpenRouter.ApiKey)) return;
+
+            // Użyj cache jeśli świeży
+            if (_openRouterModelCache.HasValue && DateTime.UtcNow - _openRouterModelCache.Value.fetchedAt < OpenRouterModelsTtl)
+            {
+                _modelsByProvider["OpenRouter"] = _openRouterModelCache.Value.list;
+            }
+            else
+            {
+                using var req = new HttpRequestMessage(HttpMethod.Get, new Uri(new Uri(cfg.OpenRouter.BaseUrl.TrimEnd('/') + "/"), "models"));
+                req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", cfg.OpenRouter.ApiKey);
+                using var resp = await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead);
+                resp.EnsureSuccessStatusCode();
+                await using var s = await resp.Content.ReadAsStreamAsync();
+                using var doc = await System.Text.Json.JsonDocument.ParseAsync(s);
+                if (!doc.RootElement.TryGetProperty("data", out var data) || data.ValueKind != System.Text.Json.JsonValueKind.Array) return;
+                var list = new List<(string Label, string Value)>();
+                foreach (var m in data.EnumerateArray())
+                {
+                    var id = m.TryGetProperty("id", out var idEl) ? idEl.GetString() : null;
+                    var name = m.TryGetProperty("name", out var nameEl) ? nameEl.GetString() : id;
+                    if (string.IsNullOrWhiteSpace(id)) continue;
+                    list.Add((name ?? id!, id!));
+                }
+
+                // Zredukuj do najistotniejszych modeli: preferowane ID + limit
+                var preferredPrefixes = new[] { "openai/", "meta-llama", "mistralai/", "qwen/", "google/", "anthropic/", "cohere/", "deepseek/", "nous/" };
+                var preferred = list.Where(m => preferredPrefixes.Any(p => m.Value.StartsWith(p, StringComparison.OrdinalIgnoreCase))).ToList();
+                var final = (preferred.Any() ? preferred : list)
+                    .Distinct()
+                    .Take(40) // twardy limit, by nie pompować UI
+                    .ToArray();
+
+                _openRouterModelCache = (DateTime.UtcNow, final);
+                _modelsByProvider["OpenRouter"] = final;
+            }
+
+            if (!_modelsByProvider["OpenRouter"].Any(m => m.Value == _selectedModel))
+            {
+                _selectedModel = _modelsByProvider["OpenRouter"].FirstOrDefault().Value ?? _selectedModel;
+            }
+            StateHasChanged();
+        }
+        catch { }
+    }
+
+    private async Task LoadChatPrefsAsync()
+    {
+        try
+        {
+            var dbSettings = await SettingsService.GetUiSettingsAsync("default");
+            if (dbSettings is null || string.IsNullOrWhiteSpace(dbSettings.Data)) return;
+            var node = JsonNode.Parse(dbSettings.Data) as JsonObject;
+            if (node is null) return;
+            string? provider = node["ChatProvider"]?.GetValue<string>();
+            _selectedProvider = provider ?? _selectedProvider;
+            string? model = _selectedProvider switch
+            {
+                "OpenAI" => node["ChatOpenAIModel"]?.GetValue<string>(),
+                "AzureOpenAI" => node["ChatAzureDeployment"]?.GetValue<string>(),
+                "GoogleGemini" => node["ChatGeminiModel"]?.GetValue<string>(),
+                "Ollama" => node["ChatOpenAIModel"]?.GetValue<string>(),
+                "Anthropic" => node["ChatAnthropicModel"]?.GetValue<string>(),
+                "xAI" => node["ChatXaiModel"]?.GetValue<string>(),
+                "Cohere" => node["ChatCohereModel"]?.GetValue<string>(),
+                "OpenRouter" => node["ChatOpenAIModel"]?.GetValue<string>(),
+                _ => null
+            };
+            if (!string.IsNullOrWhiteSpace(model)) _selectedModel = model!;
+            var list = GetModelsForProvider(_selectedProvider);
+            if (!list.Any(m => m.Value == _selectedModel))
+            {
+                _selectedModel = list.FirstOrDefault().Value;
+            }
+        }
+        catch { }
+    }
+
+    private async Task SaveChatPrefsAsync()
+    {
+        try
+        {
+            var existing = await SettingsService.GetUiSettingsAsync("default");
+            JsonObject root = existing is not null && !string.IsNullOrWhiteSpace(existing.Data)
+                ? (JsonNode.Parse(existing.Data) as JsonObject) ?? new JsonObject()
+                : new JsonObject();
+
+            root["ChatProvider"] = _selectedProvider;
+            switch (_selectedProvider)
+            {
+                case "OpenAI": root["ChatOpenAIModel"] = _selectedModel; break;
+                case "AzureOpenAI": root["ChatAzureDeployment"] = _selectedModel; break;
+                case "GoogleGemini": root["ChatGeminiModel"] = _selectedModel; break;
+                case "Ollama": root["ChatOpenAIModel"] = _selectedModel; break;
+                case "Anthropic": root["ChatAnthropicModel"] = _selectedModel; break;
+                case "xAI": root["ChatXaiModel"] = _selectedModel; break;
+                case "Cohere": root["ChatCohereModel"] = _selectedModel; break;
+                case "OpenRouter": root["ChatOpenAIModel"] = _selectedModel; break;
+            }
+
+            await SettingsService.SaveUiSettingsAsync("default", root.ToJsonString());
+        }
+        catch { }
+    }
+
+    
+
+    private async Task NewConversation()
+    {
+        try
+        {
+            var created = await ChatDb.CreateConversationAsync();
+            var c = new ChatConversation
+            {
+                Id = created.Id.ToString(),
+                Title = created.Title,
+                Messages = new List<ConversationMessage>(),
+                UpdatedAt = created.UpdatedAt
+            };
+            _conversations.Add(c);
+            _activeId = c.Id;
+            await PersistAsync();
+            StateHasChanged();
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"BŁĄD w NewConversation: {ex.Message}");
+            // Fallback - utwórz lokalne ID
+            var c = new ChatConversation
+            {
+                Id = Guid.NewGuid().ToString(),
+                Title = "Nowa konwersacja",
+                Messages = new List<ConversationMessage>(),
+                UpdatedAt = DateTime.UtcNow
+            };
+            _conversations.Add(c);
+            _activeId = c.Id;
+            StateHasChanged();
+        }
+    }
+
+    private void SelectConversation(string id)
+    {
+        _activeId = id;
+    }
+
+    private void StartEditing(string id) => _editingId = id;
+    private void StopEditing(bool save)
+    {
+        _editingId = null;
+        _ = PersistAsync();
+    }
+
+    private async void DeleteConversation(string id)
+    {
+        var conv = _conversations.FirstOrDefault(c=>c.Id==id);
+        if (conv is null) return;
+        _conversations.Remove(conv);
+        if (Guid.TryParse(id, out var gid))
+        {
+            await ChatDb.DeleteConversationAsync(gid);
+        }
+        if (_activeId == id)
+            _activeId = _conversations.LastOrDefault()?.Id;
+        await PersistAsync();
+        StateHasChanged();
+    }
+
+    private void EnsureActive()
+    {
+        if (_activeId is null)
+        {
+            // Synchroniczny fallback - twórz lokalną konwersację bez zapisu do DB
+            var c = new ChatConversation
+            {
+                Id = Guid.NewGuid().ToString(),
+                Title = "Nowa konwersacja",
+                Messages = new List<ConversationMessage>(),
+                UpdatedAt = DateTime.UtcNow
+            };
+            _conversations.Add(c);
+            _activeId = c.Id;
+        }
+    }
+
+    private async Task HandleNewConversation()
+    {
+        await NewConversation();
+    }
+
+    private (string Label, string Value)[] GetModelsForProvider(string provider)
+    {
+        if (_modelsByProvider.TryGetValue(provider, out var models)) return models;
+        return Array.Empty<(string, string)>();
+    }
+
+    private void DeleteMessage(int index)
+    {
+        if (_activeId is null) return;
+        var conv = _conversations.First(c=>c.Id==_activeId);
+        if (index < 0 || index >= conv.Messages.Count) return;
+        conv.Messages.RemoveAt(index);
+        conv.UpdatedAt = DateTime.UtcNow;
+        _ = PersistAsync();
+    }
+
+    public void Dispose()
+    {
+        _streamCts?.Dispose();
+    }
+}
+
+@implements IDisposable
+
+

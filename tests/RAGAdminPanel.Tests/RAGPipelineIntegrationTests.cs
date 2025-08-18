@@ -1,0 +1,258 @@
+using System;
+using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.SemanticKernel;
+using Microsoft.SemanticKernel.Connectors.OpenAI;
+using System.Net.Http;
+using Moq;
+using RAGAdminPanel.Data;
+using RAGAdminPanel.Models;
+using RAGAdminPanel.Services;
+using Microsoft.EntityFrameworkCore;
+using Xunit;
+
+namespace RAGAdminPanel.Tests;
+
+public class RAGPipelineIntegrationTests
+{
+    private static (Kernel? Kernel, string? Reason) TryBuildGeminiKernel()
+    {
+        var cfg = new ConfigurationBuilder()
+            .AddUserSecrets<RAGAdminPanel.Services.RAGService>(optional: true)
+            .Build();
+
+        var apiKey = cfg["RAG:GoogleGemini:ApiKey"];
+        var enabled = cfg["RAG:GoogleGemini:EnableOpenAICompat"];
+        if (string.IsNullOrWhiteSpace(apiKey))
+        {
+            return (null, "Brak RAG:GoogleGemini:ApiKey w user-secrets");
+        }
+        if (!string.Equals(enabled, "true", StringComparison.OrdinalIgnoreCase))
+        {
+            return (null, "Brak RAG:GoogleGemini:EnableOpenAICompat=true – pomijam test");
+        }
+
+        var services = new ServiceCollection();
+        var kb = services.AddKernel();
+
+        // Użyj endpointu kompatybilnego z OpenAI dla Gemini
+        var baseUrl = cfg["RAG:GoogleGemini:BaseUrl"] ?? "https://generativelanguage.googleapis.com/v1beta/openai/";
+        var http = new HttpClient { BaseAddress = new Uri(baseUrl) };
+        // Google OpenAI compat zwykle oczekuje nagłówka x-goog-api-key
+        http.DefaultRequestHeaders.Remove("Authorization");
+        http.DefaultRequestHeaders.Add("x-goog-api-key", apiKey);
+
+        kb.AddOpenAIChatCompletion(
+            modelId: "gemini-2.5-flash-lite",
+            apiKey: "custom",
+            httpClient: http);
+
+        var provider = services.BuildServiceProvider();
+        var kernel = provider.GetRequiredService<Kernel>();
+        return (kernel, null);
+    }
+
+    private static (Kernel? Kernel, string? Reason) TryBuildOpenAIKernel()
+    {
+        var cfg = new ConfigurationBuilder()
+            // Load user-secrets from the main Web project (RAGAdminPanel)
+            .AddUserSecrets<RAGAdminPanel.Services.RAGService>(optional: true)
+            .Build();
+
+        var apiKey = cfg["RAG:OpenAI:ApiKey"];
+        if (string.IsNullOrWhiteSpace(apiKey))
+        {
+            return (null, "Brak RAG:OpenAI:ApiKey w user-secrets");
+        }
+
+        var services = new ServiceCollection();
+        var kb = services.AddKernel();
+        kb.AddOpenAIChatCompletion(modelId: "gpt-4o-mini", apiKey: apiKey);
+        var provider = services.BuildServiceProvider();
+        var kernel = provider.GetRequiredService<Kernel>();
+        return (kernel, null);
+    }
+
+    private static RAGDbContext CreateDb()
+    {
+        var options = new DbContextOptionsBuilder<RAGDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+        return new RAGDbContext(options);
+    }
+
+    [Fact]
+    public async Task LLM_CheckModelHealth_Works_With_OpenAI_Key()
+    {
+        var (kernel, reason) = TryBuildOpenAIKernel();
+        if (kernel is null)
+        {
+            throw new SkipException($"Pomijam test: {reason}");
+        }
+
+        var logger = new Mock<ILogger<LLMService>>();
+        var cfg = new Mock<RAGAdminPanel.Services.IConfigurationManager>();
+        cfg.Setup(m => m.GetValidatedProviderConfigAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+           .ReturnsAsync(new ProviderConfiguration { ProviderName = "OpenAI", ApiKey = "k", BaseUrl = "https://api.openai.com/v1", ChatModel = "gpt-4o" });
+        var notif = new Mock<IApiKeyNotificationService>();
+        var llm = new LLMService(kernel!, logger.Object, cfg.Object, notif.Object);
+
+        var health = await llm.CheckModelHealthAsync();
+        Assert.True(health.IsAvailable);
+    }
+
+    [Fact]
+    public async Task LLM_CheckModelHealth_Works_With_Gemini_Key()
+    {
+        var (kernel, reason) = TryBuildGeminiKernel();
+        if (kernel is null) return; // traktuj jako soft-skip
+
+        var logger = new Mock<ILogger<LLMService>>();
+        var cfg2 = new Mock<RAGAdminPanel.Services.IConfigurationManager>();
+        cfg2.Setup(m => m.GetValidatedProviderConfigAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ProviderConfiguration { ProviderName = "OpenAI", ApiKey = "k", BaseUrl = "https://api.openai.com/v1", ChatModel = "gpt-4o" });
+        var notif2 = new Mock<IApiKeyNotificationService>();
+        var llm = new LLMService(kernel!, logger.Object, cfg2.Object, notif2.Object);
+
+        var health = await llm.CheckModelHealthAsync();
+        Assert.True(health.IsAvailable);
+    }
+
+    [Fact]
+    public async Task RAG_EndToEnd_QueryAsync_With_OpenAI_LLM()
+    {
+        var (kernel, reason) = TryBuildOpenAIKernel();
+        if (kernel is null)
+        {
+            throw new SkipException($"Pomijam test: {reason}");
+        }
+
+        using var db = CreateDb();
+        var options1 = new DbContextOptionsBuilder<RAGDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+        var factory = new TestDbFactory(options1);
+
+        // Semantic search zwróci 1 wynik
+        var fakeResults = new SemanticSearchResult
+        {
+            Query = "test",
+            Results = new List<SearchResultItem>
+            {
+                new()
+                {
+                    Id = Guid.NewGuid(),
+                    DocumentId = Guid.NewGuid(),
+                    DocumentTitle = "Doc1",
+                    Content = "To jest krótki fragment testowy.",
+                    SimilarityScore = 0.9,
+                    CreatedAt = DateTime.UtcNow
+                }
+            },
+            Metadata = new SearchMetadata()
+        };
+
+        var semantic = new Mock<ISemanticSearchService>();
+        semantic.Setup(s => s.SearchAsync(It.IsAny<string>(), It.IsAny<SearchOptions?>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(fakeResults);
+
+        var llmLogger = new Mock<ILogger<LLMService>>();
+        var cfg = new Mock<RAGAdminPanel.Services.IConfigurationManager>();
+        cfg.Setup(m => m.GetValidatedProviderConfigAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+           .ReturnsAsync(new ProviderConfiguration { ProviderName = "OpenAI", ApiKey = "k", BaseUrl = "https://api.openai.com/v1", ChatModel = "gpt-4o" });
+        var notif = new Mock<IApiKeyNotificationService>();
+        var llm = new LLMService(kernel!, llmLogger.Object, cfg.Object, notif.Object);
+
+        var svc = new RAGService(
+            documentProcessor: Mock.Of<IDocumentProcessorService>(),
+            vectorStore: Mock.Of<IVectorStoreService>(),
+            semanticSearch: semantic.Object,
+            llmService: llm,
+            embeddingService: Mock.Of<IEmbeddingService>(),
+            graphDbService: Mock.Of<IGraphDatabaseService>(),
+            logger: Mock.Of<ILogger<RAGService>>(),
+            dbFactory: factory);
+
+        var resp = await svc.QueryAsync("Sprawdź prostą odpowiedź", new RAGOptions
+        {
+            UseHybridSearch = false,
+            SearchOptions = new SearchOptions { UseReranking = false },
+            LLMOptions = new LLMGenerationOptions { MaxTokens = 200, Temperature = 0.1 }
+        });
+
+        Assert.False(string.IsNullOrWhiteSpace(resp.Response));
+        Assert.True(resp.LLMResponse.Metadata.TokensUsed > 0);
+    }
+
+    [Fact]
+    public async Task RAG_EndToEnd_QueryAsync_With_Gemini_LLM()
+    {
+        var (kernel, reason) = TryBuildGeminiKernel();
+        if (kernel is null) return; // traktuj jako soft-skip
+
+        using var db = CreateDb();
+        var options2 = new DbContextOptionsBuilder<RAGDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+        var factory2 = new TestDbFactory(options2);
+
+        var fakeResults = new SemanticSearchResult
+        {
+            Query = "test",
+            Results = new List<SearchResultItem>
+            {
+                new()
+                {
+                    Id = Guid.NewGuid(),
+                    DocumentId = Guid.NewGuid(),
+                    DocumentTitle = "Doc1",
+                    Content = "To jest krótki fragment testowy.",
+                    SimilarityScore = 0.9,
+                    CreatedAt = DateTime.UtcNow
+                }
+            },
+            Metadata = new SearchMetadata()
+        };
+
+        var semantic = new Mock<ISemanticSearchService>();
+        semantic.Setup(s => s.SearchAsync(It.IsAny<string>(), It.IsAny<SearchOptions?>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(fakeResults);
+
+        var llmLogger = new Mock<ILogger<LLMService>>();
+        var cfg = new Mock<RAGAdminPanel.Services.IConfigurationManager>();
+        cfg.Setup(m => m.GetValidatedProviderConfigAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+           .ReturnsAsync(new ProviderConfiguration { ProviderName = "OpenAI", ApiKey = "k", BaseUrl = "https://api.openai.com/v1", ChatModel = "gpt-4o" });
+        var notif = new Mock<IApiKeyNotificationService>();
+        var llm = new LLMService(kernel!, llmLogger.Object, cfg.Object, notif.Object);
+
+        var svc = new RAGService(
+            documentProcessor: Mock.Of<IDocumentProcessorService>(),
+            vectorStore: Mock.Of<IVectorStoreService>(),
+            semanticSearch: semantic.Object,
+            llmService: llm,
+            embeddingService: Mock.Of<IEmbeddingService>(),
+            graphDbService: Mock.Of<IGraphDatabaseService>(),
+            logger: Mock.Of<ILogger<RAGService>>(),
+            dbFactory: factory2);
+
+        var resp = await svc.QueryAsync("Sprawdź prostą odpowiedź (Gemini)", new RAGOptions
+        {
+            UseHybridSearch = false,
+            SearchOptions = new SearchOptions { UseReranking = false },
+            LLMOptions = new LLMGenerationOptions { MaxTokens = 200, Temperature = 0.1 }
+        });
+
+        Assert.False(string.IsNullOrWhiteSpace(resp.Response));
+        Assert.True(resp.LLMResponse.Metadata.TokensUsed > 0);
+    }
+}
+
+public sealed class SkipException : Xunit.Sdk.XunitException
+{
+    public SkipException(string message) : base(message) { }
+}

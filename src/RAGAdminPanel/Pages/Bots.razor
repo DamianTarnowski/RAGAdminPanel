@@ -1,0 +1,667 @@
+@page "/bots"
+@using RAGAdminPanel.Data
+@using RAGAdminPanel.Data.Entities
+@using RAGAdminPanel.Models
+@using MudBlazor
+@using Microsoft.EntityFrameworkCore
+@using Microsoft.AspNetCore.SignalR.Client
+@using Microsoft.AspNetCore.Components
+@inject Microsoft.Extensions.Options.IOptions<RAGAdminPanel.Configuration.RAGConfiguration> RagConfig
+@inject HttpClient Http
+@inject IDbContextFactory<RAGDbContext> DbFactory
+@inject RAGAdminPanel.Services.ITenantProvider TenantProvider
+@inject MudBlazor.ISnackbar Snackbar
+@inject NavigationManager Nav
+
+<MudContainer MaxWidth="MaxWidth.False" Class="pa-4">
+    <MudStack Row="true" Spacing="4">
+        <MudPaper Class="pa-3" Style="width: 380px;">
+            <MudStack Spacing="2">
+                <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center">
+                    <MudText Typo="Typo.h6">Boty</MudText>
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="AddNewBot">Dodaj</MudButton>
+                </MudStack>
+                <MudTextField @bind-Value="_search" Placeholder="Szukaj po nazwie" Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" />
+                <MudList T="BotEntity" Dense="true" Style="height: 60vh; overflow:auto;">
+                    @foreach (var b in _bots.Where(b => string.IsNullOrWhiteSpace(_search) || b.Name.Contains(_search, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        <MudListItem T="BotEntity" Value="@b" Class="@(b.Id==_selected?.Id?"mud-primary-text":"")" OnClick="(()=>SelectBot(b))">
+                            <MudIcon Icon="@Icons.Material.Outlined.SmartToy" Class="me-2" />
+                            <div>
+                                <div>@b.Name</div>
+                                <small class="mud-secondary-text">@b.UpdatedAt.ToLocalTime()</small>
+                            </div>
+                            <MudSpacer />
+                            @if (b.IsEnabled)
+                            {
+                                <MudIcon Icon="@Icons.Material.Filled.ToggleOn" Color="Color.Success" />
+                            }
+                            else
+                            {
+                                <MudIcon Icon="@Icons.Material.Filled.ToggleOff" Color="Color.Default" />
+                            }
+                        </MudListItem>
+                    }
+                </MudList>
+            </MudStack>
+        </MudPaper>
+
+        <MudPaper Class="pa-4" Style="flex:1; min-height: 60vh;">
+            @if (_selected is null)
+            {
+                <MudText Typo="Typo.subtitle1">Wybierz bota z listy lub utwórz nowego.</MudText>
+            }
+            else
+            {
+                <MudStack Spacing="3">
+                        <MudStack Row="true" Spacing="2" AlignItems="AlignItems.Center">
+                        <MudText Typo="Typo.h6">Edytuj bota</MudText>
+                        <MudSwitch T="bool" @bind-Value="_edit.IsEnabled" Color="Color.Primary" />
+                        <MudSpacer />
+                        <MudButton Variant="Variant.Outlined" Color="Color.Secondary" StartIcon="@Icons.Material.Filled.Key" OnClick="GenerateKeys">Generuj klucze</MudButton>
+                        <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Save" OnClick="SaveAsync">Zapisz</MudButton>
+                            <MudButton Variant="Variant.Outlined" Color="Color.Success" StartIcon="@Icons.Material.Filled.PlayArrow" OnClick="SaveAndReconnectAsync">Zapisz i przetestuj</MudButton>
+                        <MudButton Variant="Variant.Text" Color="Color.Error" StartIcon="@Icons.Material.Filled.Delete" OnClick="DeleteAsync">Usuń</MudButton>
+                    </MudStack>
+
+                    <MudStack Row="true" Spacing="2">
+                        <MudTextField Label="Nazwa" @bind-Value="_edit.Name" Immediate="true" Style="min-width: 320px;" />
+                        <MudTextField Label="Public Key" @bind-Value="_edit.PublicKey" ReadOnly="true" Style="min-width: 280px;" />
+                        <MudTextField Label="Secret Key" @bind-Value="_edit.SecretKey" ReadOnly="true" Style="min-width: 280px;" />
+                    </MudStack>
+
+                    <MudDivider />
+                    <MudTabs>
+                        <MudTabPanel Text="Formularz">
+                            <MudStack Spacing="2">
+                                <MudText Typo="Typo.subtitle1">LLM</MudText>
+                                 <MudStack Row="true" Spacing="2">
+                                     <MudSelect T="string" Label="Provider" Value="@_cfg.LlmProvider" ValueChanged="OnProviderChanged" Dense="true" Style="min-width:220px">
+                                        <MudSelectItem Value="@("openai")">OpenAI</MudSelectItem>
+                                        <MudSelectItem Value="@("azure-openai")">Azure OpenAI</MudSelectItem>
+                                        <MudSelectItem Value="@("gemini")">Google Gemini</MudSelectItem>
+                                        <MudSelectItem Value="@("anthropic")">Anthropic</MudSelectItem>
+                                        <MudSelectItem Value="@("xai")">xAI</MudSelectItem>
+                                        <MudSelectItem Value="@("cohere")">Cohere</MudSelectItem>
+                                         <MudSelectItem Value="@("ollama")">Ollama</MudSelectItem>
+                                          <MudSelectItem Value="@("openrouter")">OpenRouter</MudSelectItem>
+                                          <MudSelectItem Value="@("custom-openai")">Custom OpenAI-compatible</MudSelectItem>
+                                    </MudSelect>
+                                     <MudTextField Label="Model" @bind-Value="_cfg.LlmModel" Dense="true" Style="min-width:280px" />
+                                     <MudSelect T="string" Label="Model (lista)" @bind-Value="_cfg.LlmModel" Dense="true" Style="min-width:260px">
+                                         @foreach (var m in GetModelsForProvider((_cfg.LlmProvider ?? string.Empty) switch { "azure-openai" => "AzureOpenAI", "gemini" => "GoogleGemini", "openai" => "OpenAI", "anthropic" => "Anthropic", "xai" => "xAI", "cohere" => "Cohere", "ollama" => "Ollama", "openrouter" => "OpenRouter", _ => "OpenAI" }))
+                                         {
+                                             <MudSelectItem T="string" Value="@m.Value">@m.Label</MudSelectItem>
+                                         }
+                                     </MudSelect>
+                                    <MudNumericField T="double?" Label="Temperature" @bind-Value="_cfg.Temperature" Min="0" Max="2" Step="0.1" Dense="true" Style="width:160px" />
+                                    <MudNumericField T="int?" Label="Max tokens" @bind-Value="_cfg.MaxTokens" Min="32" Max="32000" Step="100" Dense="true" Style="width:160px" />
+                                </MudStack>
+                                @if (string.Equals(_cfg.LlmProvider, "custom-openai", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    <MudStack Row="true" Spacing="2">
+                                        <MudTextField Label="Base URL" @bind-Value="_cfg.LlmBaseUrl" Dense="true" Style="min-width:320px" />
+                                        <MudTextField Label="API Key" @bind-Value="_cfg.LlmApiKey" InputType="InputType.Password" Dense="true" Style="min-width:320px" />
+                                    </MudStack>
+                                }
+                                <MudStack Row="true" Spacing="2">
+                                    <MudNumericField T="double?" Label="TopP" @bind-Value="_cfg.TopP" Min="0" Max="1" Step="0.05" Dense="true" Style="width:160px" />
+                                    <MudNumericField T="double?" Label="Freq penalty" @bind-Value="_cfg.FrequencyPenalty" Min="0" Max="2" Step="0.1" Dense="true" Style="width:160px" />
+                                    <MudNumericField T="double?" Label="Presence penalty" @bind-Value="_cfg.PresencePenalty" Min="0" Max="2" Step="0.1" Dense="true" Style="width:160px" />
+                                    <MudTextField Label="Language" @bind-Value="_cfg.Language" Dense="true" Style="width:160px" />
+                                    <MudSwitch T="bool?" @bind-Value="_cfg.IncludeSources" Color="Color.Primary">Include sources</MudSwitch>
+                                    <MudSwitch T="bool?" @bind-Value="_cfg.IncludeConfidence" Color="Color.Primary">Include confidence</MudSwitch>
+                                </MudStack>
+
+                                <MudDivider Class="my-2" />
+                                <MudText Typo="Typo.subtitle1">RAG</MudText>
+                                <MudStack Row="true" Spacing="2">
+                                    <MudSwitch T="bool?" @bind-Value="_cfg.UseHybridSearch" Color="Color.Primary">Hybrid search</MudSwitch>
+                                    <MudNumericField T="double?" Label="Similarity threshold" @bind-Value="_cfg.SimilarityThreshold" Min="0" Max="1" Step="0.01" Dense="true" Style="width:220px" />
+                                    <MudNumericField T="int?" Label="Max results" @bind-Value="_cfg.MaxResults" Min="1" Max="1000" Step="1" Dense="true" Style="width:180px" />
+                                    <MudSwitch T="bool?" @bind-Value="_cfg.IncludeContext" Color="Color.Primary">Include context</MudSwitch>
+                                    <MudNumericField T="int?" Label="Context chunks" @bind-Value="_cfg.ContextChunks" Min="0" Max="5" Step="1" Dense="true" Style="width:180px" />
+                                </MudStack>
+                                <MudStack Row="true" Spacing="2">
+                                    <MudTextField Label="Embedding model filter" @bind-Value="_cfg.EmbeddingModelFilter" Dense="true" Style="min-width:280px" />
+                                    <MudSwitch T="bool?" @bind-Value="_cfg.UseReranking" Color="Color.Primary">Use reranking</MudSwitch>
+                                    <MudSelect T="string" Label="Reranking strategy" @bind-Value="_cfg.RerankingStrategy" Dense="true" Style="min-width:220px">
+                                        <MudSelectItem Value="@("None")">None</MudSelectItem>
+                                        <MudSelectItem Value="@("Semantic")">Semantic</MudSelectItem>
+                                        <MudSelectItem Value="@("Popularity")">Popularity</MudSelectItem>
+                                        <MudSelectItem Value="@("Recency")">Recency</MudSelectItem>
+                                        <MudSelectItem Value="@("Combined")">Combined</MudSelectItem>
+                                        <MudSelectItem Value="@("LLM")">LLM</MudSelectItem>
+                                        <MudSelectItem Value="@("Cohere")">Cohere</MudSelectItem>
+                                    </MudSelect>
+                                    <MudNumericField T="double?" Label="Semantic weight" @bind-Value="_cfg.SemanticWeight" Min="0" Max="1" Step="0.05" Dense="true" Style="width:220px" />
+                                    <MudNumericField T="int?" Label="ef_search override" @bind-Value="_cfg.EfSearchOverride" Min="0" Max="2000" Step="8" Dense="true" Style="width:220px" />
+                                </MudStack>
+
+                                @if (string.Equals(_cfg.LlmProvider, "custom-openai", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    <MudDivider Class="my-2" />
+                                    <MudText Typo="Typo.subtitle1">Embeddings (Custom OpenAI-compatible)</MudText>
+                                    <MudStack Row="true" Spacing="2">
+                                        <MudTextField Label="Embedding Model" @bind-Value="_cfg.EmbeddingModel" Dense="true" Style="min-width:260px" />
+                                        <MudTextField Label="Embedding Base URL" @bind-Value="_cfg.EmbeddingBaseUrl" Dense="true" Style="min-width:320px" />
+                                        <MudTextField Label="Embedding API Key" @bind-Value="_cfg.EmbeddingApiKey" InputType="InputType.Password" Dense="true" Style="min-width:320px" />
+                                    </MudStack>
+                                }
+
+                                <MudStack Row="true" Spacing="1" Class="mt-1">
+                                    <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Tune" OnClick="@ApplyPresetAccurate">Preset: Accurate</MudButton>
+                                    <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Speed" Color="Color.Secondary" OnClick="@ApplyPresetFast">Preset: Fast</MudButton>
+                                    <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Article" Color="Color.Info" OnClick="@ApplyPresetLong">Preset: Long context</MudButton>
+                                </MudStack>
+
+                                <MudDivider Class="my-2" />
+                                <MudText Typo="Typo.subtitle1">Filtry wyników</MudText>
+                                <MudStack Row="true" Spacing="2">
+                                    <MudTextField Label="Allowed file types (csv)" @bind-Value="_allowedTypesText" Dense="true" Style="min-width:320px" Placeholder="np. pdf,docx,txt" />
+                                    <MudTextField Label="Title includes (csv)" @bind-Value="_titleIncludesText" Dense="true" Style="min-width:320px" Placeholder="np. regulamin, polityka" />
+                                    <MudDatePicker Label="Created after" @bind-Date="_createdAfter" Clearable="true" />
+                                    <MudDatePicker Label="Created before" @bind-Date="_createdBefore" Clearable="true" />
+                                </MudStack>
+
+                                <MudStack Row="true" Spacing="1" Class="mt-2">
+                                    <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Sync" OnClick="ApplyFormToJson">Zastosuj do JSON</MudButton>
+                                    <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Download" OnClick="LoadFormFromJson">Załaduj z JSON</MudButton>
+                                </MudStack>
+                            </MudStack>
+                        </MudTabPanel>
+                        <MudTabPanel Text="JSON">
+                            <MudText Typo="Typo.subtitle1">Konfiguracja (JSON)</MudText>
+                            <MudText Class="mud-secondary-text">Możesz zdefiniować m.in.: llmProvider, llmModel, temperature, maxTokens, useHybridSearch, similarityThreshold, maxResults, includeContext, contextChunks, embeddingModelFilter, useReranking, rerankingStrategy, semanticWeight, efSearchOverride, allowedFileTypes, titleIncludes, createdAfter, createdBefore.</MudText>
+                            <MudTextField @bind-Value="_configJson" Lines="16" FullWidth="true" Placeholder="Wklej lub edytuj JSON konfiguracji" Immediate="true" />
+                            @if (!string.IsNullOrEmpty(_configError))
+                            {
+                                <MudAlert Severity="Severity.Error">@_configError</MudAlert>
+                            }
+                            <MudStack Row="true" Spacing="1">
+                                <MudButton Variant="Variant.Outlined" OnClick="FormatJson" StartIcon="@Icons.Material.Filled.Code">Formatuj JSON</MudButton>
+                                <MudButton Variant="Variant.Outlined" OnClick="ValidateJson" StartIcon="@Icons.Material.Filled.CheckCircle">Waliduj</MudButton>
+                            </MudStack>
+                        </MudTabPanel>
+                        <MudTabPanel Text="Mini chat">
+                            @if (_selected is null)
+                            {
+                                <MudText Typo="Typo.subtitle2">Wybierz bota aby testować chat.</MudText>
+                            }
+                            else
+                            {
+                                <MudStack Spacing="2">
+                                    <MudPaper Class="pa-2">
+                                        <MudStack Row="true" Spacing="1" AlignItems="AlignItems.Center">
+                                            <MudText Typo="Typo.subtitle2">Aktywne parametry</MudText>
+                                            <MudSpacer />
+                                            <MudTooltip Text="Parametry używane przy zapytaniu (z formularza/JSON)">
+                                                <MudIcon Icon="@Icons.Material.Filled.Info" />
+                                            </MudTooltip>
+                                        </MudStack>
+                                        <MudStack Row="true" Spacing="1" Class="mt-1" Style="flex-wrap:wrap;">
+                                            @foreach (var chip in GetActiveFilterChips())
+                                            {
+                                                <MudChip T="string" Value="@chip" Color="Color.Default" Variant="Variant.Outlined">@chip</MudChip>
+                                            }
+                                        </MudStack>
+                                    </MudPaper>
+                                    <MudPaper Class="pa-2" Style="height: 320px; overflow: auto;">
+                                        @foreach (var msg in _chat)
+                                        {
+                                            <div class="mb-1">
+                                                <MudText Color="@(msg.Role=="user"?Color.Primary:Color.Success)" Typo="Typo.caption">@msg.Role</MudText>
+                                                <div>@msg.Text</div>
+                                            </div>
+                                        }
+                                    </MudPaper>
+                                    <MudStack Row="true" Spacing="1">
+                                        <MudTextField @bind-Value="_chatInput" Placeholder="Napisz wiadomość..." FullWidth="true" />
+                                        <MudButton Disabled="@(!_connected)" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Send" OnClick="SendChatAsync">Wyślij</MudButton>
+                                        <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Refresh" OnClick="ReconnectAsync">Połącz</MudButton>
+                                    </MudStack>
+                                </MudStack>
+                            }
+                        </MudTabPanel>
+                    </MudTabs>
+                </MudStack>
+            }
+        </MudPaper>
+    </MudStack>
+</MudContainer>
+
+@code {
+    private List<BotEntity> _bots = new();
+    private BotEntity? _selected;
+    private BotEntity _edit = new();
+    private string _search = string.Empty;
+    private string _configJson = "{}";
+    private string? _configError;
+    private BotConfig _cfg = new();
+    private HashSet<string> _allowedTypes = new();
+    private string _allowedTypesText = string.Empty;
+    private string _titleIncludesText = string.Empty;
+    private DateTime? _createdAfter;
+    private DateTime? _createdBefore;
+    private static readonly string[] _fileTypeOptions = new[] { "pdf", "docx", "txt", "md", "html" };
+
+    // Mini chat (SignalR)
+    private HubConnection? _hub;
+    private bool _connected;
+    private List<ChatMsg> _chat = new();
+    private string _chatInput = string.Empty;
+    private string _conversationId = Guid.NewGuid().ToString();
+
+    // Lista modeli per provider (etykieta, wartość)
+    private readonly Dictionary<string, (string Label, string Value)[]> _modelsByProvider = new()
+    {
+        ["OpenAI"] = new[]
+        {
+            ("OpenAI • GPT-4o", "gpt-4o"),
+            ("OpenAI • GPT-4o mini", "gpt-4o-mini")
+        },
+        ["AzureOpenAI"] = new[]
+        {
+            ("Azure OpenAI • gpt-4o (deployment)", "gpt-4o")
+        },
+        ["GoogleGemini"] = new[]
+        {
+            ("Gemini • 2.5 Pro", "gemini-2.5-pro"),
+            ("Gemini • 1.5 Pro", "gemini-1.5-pro"),
+            ("Gemini • 1.5 Flash", "gemini-1.5-flash")
+        },
+        ["Anthropic"] = new[]
+        {
+            ("Claude • Sonnet 4.0", "claude-4-sonnet"),
+            ("Claude • Opus 4.1", "claude-4.1-opus"),
+            ("Claude 3.7 Sonnet", "claude-3.7-sonnet"),
+            ("Claude 3.5 Haiku", "claude-3.5-haiku")
+        },
+        ["xAI"] = new[]
+        {
+            ("xAI • Grok 4", "grok-4"),
+            ("xAI • Grok 3", "grok-3")
+        },
+        ["Cohere"] = new[]
+        {
+            ("Cohere • Command R+", "command-r-plus")
+        },
+        ["Ollama"] = new[]
+        {
+            ("Ollama • llama3.1", "llama3.1"),
+            ("Ollama • qwen2.5", "qwen2.5"),
+            ("Ollama • mistral-nemo", "mistral-nemo"),
+        },
+        ["OpenRouter"] = Array.Empty<(string Label, string Value)>()
+    };
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        await using var db = await DbFactory.CreateDbContextAsync();
+        _bots = await db.Bots
+            .Where(b => b.TenantId == TenantProvider.TenantId)
+            .OrderByDescending(b => b.UpdatedAt)
+            .ToListAsync();
+        StateHasChanged();
+    }
+
+    private void SelectBot(BotEntity bot)
+    {
+        _selected = bot;
+        _edit = new BotEntity
+        {
+            Id = bot.Id,
+            TenantId = bot.TenantId,
+            Name = bot.Name,
+            IsEnabled = bot.IsEnabled,
+            PublicKey = bot.PublicKey,
+            SecretKey = bot.SecretKey,
+            ConfigJson = bot.ConfigJson,
+            CreatedAt = bot.CreatedAt,
+            UpdatedAt = bot.UpdatedAt
+        };
+        _configJson = bot.ConfigJson ?? "{}";
+        _configError = null;
+        LoadFormFromJson();
+        _ = ReconnectAsync();
+        _ = EnsureOpenRouterModelsAsync();
+    }
+
+    private void AddNewBot()
+    {
+        var bot = new BotEntity
+        {
+            Id = Guid.NewGuid(),
+            TenantId = TenantProvider.TenantId,
+            Name = "Nowy bot",
+            IsEnabled = true,
+            PublicKey = GenerateKey(24),
+            SecretKey = GenerateKey(40),
+            ConfigJson = "{}",
+            CreatedAt = DateTime.UtcNow,
+            UpdatedAt = DateTime.UtcNow
+        };
+        _bots.Insert(0, bot);
+        SelectBot(bot);
+    }
+
+    private async Task EnsureOpenRouterModelsAsync()
+    {
+        try
+        {
+            if (!string.Equals(_cfg.LlmProvider, "openrouter", StringComparison.OrdinalIgnoreCase)) return;
+            var cfg = RagConfig.Value;
+            if (cfg is null || string.IsNullOrWhiteSpace(cfg.OpenRouter.ApiKey)) return;
+            using var req = new HttpRequestMessage(HttpMethod.Get, new Uri(new Uri(cfg.OpenRouter.BaseUrl.TrimEnd('/') + "/"), "models"));
+            req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", cfg.OpenRouter.ApiKey);
+            using var resp = await Http.SendAsync(req);
+            resp.EnsureSuccessStatusCode();
+            using var s = await resp.Content.ReadAsStreamAsync();
+            var doc = await System.Text.Json.JsonDocument.ParseAsync(s);
+            if (!doc.RootElement.TryGetProperty("data", out var data) || data.ValueKind != System.Text.Json.JsonValueKind.Array) return;
+            var list = new List<(string Label, string Value)>();
+            foreach (var m in data.EnumerateArray())
+            {
+                var id = m.TryGetProperty("id", out var idEl) ? idEl.GetString() : null;
+                var name = m.TryGetProperty("name", out var nameEl) ? nameEl.GetString() : id;
+                if (string.IsNullOrWhiteSpace(id)) continue;
+                list.Add((name ?? id!, id!));
+            }
+            _modelsByProvider["OpenRouter"] = list.ToArray();
+            StateHasChanged();
+        }
+        catch { }
+    }
+
+    private (string Label, string Value)[] GetModelsForProvider(string provider)
+    {
+        if (_modelsByProvider.TryGetValue(provider, out var models)) return models;
+        return Array.Empty<(string, string)>();
+    }
+
+    private void OnProviderChanged(string value)
+    {
+        _cfg.LlmProvider = value;
+        if (string.Equals(value, "openrouter", StringComparison.OrdinalIgnoreCase))
+        {
+            _ = EnsureOpenRouterModelsAsync();
+        }
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_selected is null) return;
+
+        if (!TryValidateConfig(_configJson, out var prettyJson, out var error))
+        {
+            _configError = error;
+            Snackbar.Add($"Błąd walidacji konfiguracji: {error}", MudBlazor.Severity.Error);
+            return;
+        }
+        _configError = null;
+        _edit.ConfigJson = prettyJson;
+        _edit.TenantId = TenantProvider.TenantId;
+        _edit.UpdatedAt = DateTime.UtcNow;
+
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var exists = await db.Bots.AnyAsync(b => b.Id == _edit.Id);
+        if (exists)
+        {
+            db.Bots.Update(_edit);
+        }
+        else
+        {
+            db.Bots.Add(_edit);
+        }
+        await db.SaveChangesAsync();
+        Snackbar.Add("Zapisano bota", MudBlazor.Severity.Success);
+        await LoadAsync();
+        // reselect to refresh view
+        var reselect = _bots.FirstOrDefault(b => b.Id == _edit.Id);
+        if (reselect != null) SelectBot(reselect);
+    }
+
+    private async Task DeleteAsync()
+    {
+        if (_selected is null) return;
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var toDel = await db.Bots.FirstOrDefaultAsync(b => b.Id == _selected.Id);
+        if (toDel != null)
+        {
+            db.Bots.Remove(toDel);
+            await db.SaveChangesAsync();
+            Snackbar.Add("Usunięto bota", MudBlazor.Severity.Info);
+            _selected = null;
+            await LoadAsync();
+        }
+    }
+
+    private void GenerateKeys()
+    {
+        _edit.PublicKey = GenerateKey(24);
+        _edit.SecretKey = GenerateKey(40);
+    }
+
+    private void FormatJson()
+    {
+        if (TryValidateConfig(_configJson, out var pretty, out _configError))
+        {
+            _configJson = pretty;
+        }
+    }
+
+    private void ValidateJson()
+    {
+        if (TryValidateConfig(_configJson, out var _, out var error))
+        {
+            _configError = null;
+            Snackbar.Add("Konfiguracja OK", MudBlazor.Severity.Success);
+        }
+        else
+        {
+            _configError = error;
+            Snackbar.Add($"Błąd JSON: {error}", MudBlazor.Severity.Error);
+        }
+    }
+
+    private static string GenerateKey(int length)
+    {
+        var bytes = new byte[length];
+        System.Security.Cryptography.RandomNumberGenerator.Fill(bytes);
+        return Convert.ToBase64String(bytes)
+            .Replace("+", "-")
+            .Replace("/", "_")
+            .TrimEnd('=')
+            .Substring(0, length);
+    }
+
+    private static bool TryValidateConfig(string json, out string pretty, out string? error)
+    {
+        try
+        {
+            var doc = System.Text.Json.JsonDocument.Parse(json);
+            var cfg = System.Text.Json.JsonSerializer.Deserialize<BotConfig>(json);
+            // Pretty print
+            var options = new System.Text.Json.JsonSerializerOptions { WriteIndented = true };
+            pretty = System.Text.Json.JsonSerializer.Serialize(cfg ?? new BotConfig(), options);
+            error = null;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            pretty = json;
+            error = ex.Message;
+            return false;
+        }
+    }
+
+    private void ApplyFormToJson()
+    {
+        // parse csvs
+        _allowedTypes = new HashSet<string>((_allowedTypesText ?? string.Empty)
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(s => s.ToLowerInvariant()));
+        _cfg.AllowedFileTypes = _allowedTypes.Any() ? _allowedTypes.ToArray() : null;
+        var titles = (_titleIncludesText ?? string.Empty)
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .ToArray();
+        _cfg.TitleIncludes = titles.Length > 0 ? titles : null;
+        _cfg.CreatedAfter = _createdAfter;
+        _cfg.CreatedBefore = _createdBefore;
+        var options = new System.Text.Json.JsonSerializerOptions { WriteIndented = true };
+        _configJson = System.Text.Json.JsonSerializer.Serialize(_cfg, options);
+        _configError = null;
+    }
+
+    private void LoadFormFromJson()
+    {
+        try
+        {
+            _cfg = System.Text.Json.JsonSerializer.Deserialize<BotConfig>(_configJson) ?? new BotConfig();
+        }
+        catch
+        {
+            _cfg = new BotConfig();
+        }
+        _allowedTypes = _cfg.AllowedFileTypes != null ? new HashSet<string>(_cfg.AllowedFileTypes) : new HashSet<string>();
+        _allowedTypesText = _allowedTypes.Any() ? string.Join(",", _allowedTypes) : string.Empty;
+        _titleIncludesText = _cfg.TitleIncludes != null ? string.Join(",", _cfg.TitleIncludes) : string.Empty;
+        _createdAfter = _cfg.CreatedAfter;
+        _createdBefore = _cfg.CreatedBefore;
+        _ = EnsureOpenRouterModelsAsync();
+    }
+
+    private void ApplyPreset(string preset)
+    {
+        switch (preset)
+        {
+            case "Accurate":
+                _cfg.Temperature = 0.2; _cfg.UseReranking = true; _cfg.RerankingStrategy = "LLM";
+                _cfg.SimilarityThreshold = 0.75; _cfg.MaxResults = 12; _cfg.IncludeContext = true; _cfg.ContextChunks = 2;
+                _cfg.SemanticWeight = 0.8; _cfg.MaxTokens = 1200; _cfg.UseHybridSearch = true;
+                break;
+            case "Fast":
+                _cfg.Temperature = 0.7; _cfg.UseReranking = false; _cfg.RerankingStrategy = "None";
+                _cfg.SimilarityThreshold = 0.65; _cfg.MaxResults = 8; _cfg.IncludeContext = false; _cfg.ContextChunks = 0;
+                _cfg.SemanticWeight = 0.6; _cfg.MaxTokens = 600; _cfg.UseHybridSearch = false;
+                break;
+            case "LongContext":
+                _cfg.Temperature = 0.4; _cfg.IncludeContext = true; _cfg.ContextChunks = 3; _cfg.MaxResults = 20;
+                _cfg.SemanticWeight = 0.7; _cfg.MaxTokens = 2000; _cfg.UseHybridSearch = true; _cfg.EfSearchOverride = 200;
+                break;
+        }
+        ApplyFormToJson();
+    }
+
+    private void ApplyPresetAccurate() => ApplyPreset("Accurate");
+    private void ApplyPresetFast() => ApplyPreset("Fast");
+    private void ApplyPresetLong() => ApplyPreset("LongContext");
+
+    private async Task ReconnectAsync()
+    {
+        try
+        {
+            if (_hub is not null)
+            {
+                await _hub.DisposeAsync();
+            }
+            _hub = new HubConnectionBuilder()
+                .WithUrl(Nav.ToAbsoluteUri("/hubs/chat"))
+                .WithAutomaticReconnect()
+                .Build();
+
+            await _hub.StartAsync();
+            _connected = true;
+            if (_selected is not null)
+            {
+                await _hub.InvokeAsync("JoinBot", TenantProvider.TenantId, _selected.Id);
+            }
+            Snackbar.Add("Połączono z ChatHub", Severity.Success);
+        }
+        catch (Exception ex)
+        {
+            _connected = false;
+            Snackbar.Add($"Nie udało się połączyć z ChatHub: {ex.Message}", Severity.Error);
+        }
+    }
+
+    private async Task SendChatAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_chatInput) || _selected is null || _hub is null || !_connected)
+            return;
+
+        var userMsg = new ChatMsg { Role = "user", Text = _chatInput, Timestamp = DateTime.UtcNow };
+        _chat.Add(userMsg);
+        var assistantMsg = new ChatMsg { Role = "assistant", Text = string.Empty, Timestamp = DateTime.UtcNow };
+        _chat.Add(assistantMsg);
+        var toSend = _chatInput;
+        _chatInput = string.Empty;
+
+        try
+        {
+            var stream = _hub.StreamAsync<string>(
+                "SendMessage",
+                TenantProvider.TenantId,
+                _selected.Id,
+                _conversationId,
+                toSend,
+                null);
+
+            await foreach (var chunk in stream)
+            {
+                assistantMsg.Text += chunk;
+                StateHasChanged();
+            }
+        }
+        catch (Exception ex)
+        {
+            assistantMsg.Text += $"\n[error] {ex.Message}";
+        }
+    }
+
+    private async Task SaveAndReconnectAsync()
+    {
+        await SaveAsync();
+        await ReconnectAsync();
+        Snackbar.Add("Zapisano i połączono – możesz wysłać wiadomość testową.", Severity.Success);
+    }
+
+    private IEnumerable<string> GetActiveFilterChips()
+    {
+        var chips = new List<string>();
+        if (!string.IsNullOrWhiteSpace(_cfg.LlmProvider)) chips.Add($"LLM: {_cfg.LlmProvider}/{_cfg.LlmModel}");
+        if (_cfg.Temperature.HasValue) chips.Add($"temp: {_cfg.Temperature:0.0}");
+        if (_cfg.MaxTokens.HasValue) chips.Add($"maxT: {_cfg.MaxTokens}");
+        if (_cfg.UseHybridSearch.HasValue) chips.Add($"hybrid: {_cfg.UseHybridSearch.Value.ToString().ToLower()}");
+        if (_cfg.SimilarityThreshold.HasValue) chips.Add($"thr: {_cfg.SimilarityThreshold:0.00}");
+        if (_cfg.MaxResults.HasValue) chips.Add($"k: {_cfg.MaxResults}");
+        if (_cfg.IncludeContext.HasValue) chips.Add($"ctx: {(_cfg.IncludeContext.Value ? $"+{_cfg.ContextChunks ?? 0}" : "off")}");
+        if (!string.IsNullOrWhiteSpace(_cfg.EmbeddingModelFilter)) chips.Add($"emb: {_cfg.EmbeddingModelFilter}");
+        if (_cfg.UseReranking.HasValue) chips.Add($"rerank: {(_cfg.UseReranking.Value ? _cfg.RerankingStrategy ?? "on" : "off")}");
+        if (_cfg.SemanticWeight.HasValue) chips.Add($"w: {_cfg.SemanticWeight:0.00}");
+        if (_cfg.EfSearchOverride.HasValue) chips.Add($"ef_search: {_cfg.EfSearchOverride}");
+        if (!string.IsNullOrWhiteSpace(_allowedTypesText)) chips.Add($"types: {_allowedTypesText}");
+        if (!string.IsNullOrWhiteSpace(_titleIncludesText)) chips.Add($"title: {_titleIncludesText}");
+        if (_createdAfter.HasValue || _createdBefore.HasValue)
+        {
+            var from = _createdAfter?.ToString("yyyy-MM-dd") ?? "..";
+            var to = _createdBefore?.ToString("yyyy-MM-dd") ?? "..";
+            chips.Add($"date: {from}→{to}");
+        }
+        return chips;
+    }
+
+    public class ChatMsg
+    {
+        public string Role { get; set; } = "user";
+        public string Text { get; set; } = string.Empty;
+        public DateTime Timestamp { get; set; } = DateTime.UtcNow;
+    }
+}
+
+

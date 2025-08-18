@@ -1,0 +1,919 @@
+@page "/documents"
+@implements IDisposable
+@using RAGAdminPanel.Data
+@using Microsoft.EntityFrameworkCore
+@using RAGAdminPanel.Models
+@using System.Text.Json
+@inject IDbContextFactory<RAGDbContext> DbFactory
+@inject IRAGService RAG
+@inject ISnackbar Snackbar
+@inject IDialogService DialogService
+
+<PageTitle>Dokumenty</PageTitle>
+
+<MudText Typo="Typo.h3" GutterBottom="true">
+    <MudIcon Icon="Icons.Material.Filled.Description" /> Zarządzanie Dokumentami
+</MudText>
+<MudText Typo="Typo.subtitle1" Class="mb-4">
+    Upload, przetwarzanie i indeksowanie dokumentów do systemu RAG
+</MudText>
+
+<MudGrid>
+    <MudItem xs="12" md="8">
+        <MudPaper Class="pa-4" Elevation="4">
+            <MudText Typo="Typo.h6" GutterBottom="true">
+                <MudIcon Icon="Icons.Material.Filled.CloudUpload" /> Upload Dokumentów
+            </MudText>
+            
+            <MudFileUpload T="IReadOnlyList<IBrowserFile>" 
+                          Accept=".pdf,.txt,.docx,.md" 
+                          FilesChanged="OnFilesChanged"
+                          MaximumFileCount="10">
+                <ActivatorContent>
+                    <MudButton HtmlTag="label"
+                              Variant="Variant.Filled"
+                              Color="Color.Primary"
+                              StartIcon="Icons.Material.Filled.CloudUpload"
+                              Disabled="@_isUploading">
+                        @if (_isUploading)
+                        {
+                            <MudProgressCircular Size="Size.Small" Indeterminate="true" Class="mr-2" />
+                            <MudText>Uploading...</MudText>
+                        }
+                        else
+                        {
+                            <MudText>Wybierz pliki do upload</MudText>
+                        }
+                    </MudButton>
+                </ActivatorContent>
+            </MudFileUpload>
+            
+            @if (_uploadedFiles.Any())
+            {
+                <MudText Typo="Typo.h6" Class="mt-4 mb-2">Uploaded pliki:</MudText>
+                <MudStack>
+                    @foreach (var file in _uploadedFiles)
+                    {
+                        <MudCard Elevation="1" Class="pa-3">
+                            <MudCardContent>
+                                <div style="display: flex; justify-content: space-between; align-items: center; width: 100%;">
+                                    <div>
+                                        <MudText Typo="Typo.body1">@file.Name</MudText>
+                                        <MudText Typo="Typo.body2" Color="Color.Secondary">
+                                            @FormatFileSize(file.Size) • @file.ContentType
+                                        </MudText>
+                                    </div>
+                                    <MudIconButton Icon="Icons.Material.Filled.Delete" 
+                                                  Color="Color.Error" 
+                                                  Size="Size.Small"
+                                                  OnClick="() => RemoveFile(file)" />
+                                </div>
+                            </MudCardContent>
+                        </MudCard>
+                    }
+                </MudStack>
+                
+                <MudButton Variant="Variant.Filled" 
+                          Color="Color.Success" 
+                          StartIcon="Icons.Material.Filled.Send"
+                          OnClick="ProcessFiles"
+                          Disabled="_isProcessing"
+                          Class="mt-3">
+                    @if (_isProcessing)
+                    {
+                        <MudProgressCircular Size="Size.Small" Indeterminate="true" Class="mr-2" />
+                        <MudText>Przetwarzanie...</MudText>
+                    }
+                    else
+                    {
+                        <MudText>Przetwórz dokumenty</MudText>
+                    }
+                </MudButton>
+            }
+        </MudPaper>
+    </MudItem>
+
+    <MudItem xs="12" md="4">
+        <MudPaper Class="pa-4" Elevation="4">
+            <MudText Typo="Typo.h6" GutterBottom="true">
+                <MudIcon Icon="Icons.Material.Filled.Info" /> Statystyki
+            </MudText>
+            
+            <MudStack>
+                <MudCard Elevation="2" Class="pa-3">
+                    <MudCardContent>
+                        <MudText Typo="Typo.h4" Color="Color.Primary">@_totalDocuments</MudText>
+                        <MudText Typo="Typo.body2">Dokumenty w systemie</MudText>
+                    </MudCardContent>
+                </MudCard>
+                
+                <MudCard Elevation="2" Class="pa-3">
+                    <MudCardContent>
+                        <MudText Typo="Typo.h4" Color="Color.Success">@_totalChunks</MudText>
+                        <MudText Typo="Typo.body2">Chunki dokumentów</MudText>
+                    </MudCardContent>
+                </MudCard>
+                
+                <MudCard Elevation="2" Class="pa-3">
+                    <MudCardContent>
+                        <MudText Typo="Typo.h4" Color="Color.Info">@_totalEmbeddings</MudText>
+                        <MudText Typo="Typo.body2">Wygenerowane embeddingi</MudText>
+                    </MudCardContent>
+                </MudCard>
+            </MudStack>
+        </MudPaper>
+        
+        <MudPaper Class="pa-4 mt-4" Elevation="4">
+            <MudText Typo="Typo.h6" GutterBottom="true">
+                <MudIcon Icon="Icons.Material.Filled.Settings" /> Ustawienia przetwarzania
+            </MudText>
+            
+            <MudStack>
+                <MudTextField T="int" 
+                             Label="Rozmiar chunka" 
+                             @bind-Value="_chunkSize"
+                             Variant="Variant.Outlined" />
+                             
+                <MudTextField T="int" 
+                             Label="Nakładanie chunków" 
+                             @bind-Value="_chunkOverlap"
+                             Variant="Variant.Outlined" />
+                             
+                <MudSwitch T="bool" 
+                          @bind-Value="_useSmartChunking"
+                          Label="Inteligentne chunkowanie" 
+                          Color="Color.Primary" />
+
+                <MudSwitch T="bool"
+                           @bind-Value="_generateEmbeddings"
+                           Label="Generuj embeddingi"
+                           Color="Color.Secondary" />
+
+                <MudSwitch T="bool"
+                           @bind-Value="_autoGraphLink"
+                           Label="Autolink relacji w grafie (LLM) po ingestii"
+                           Color="Color.Info" />
+
+                <MudDivider Class="my-2" />
+                <MudText Typo="Typo.subtitle2">Provider embeddingów (override)</MudText>
+                <MudSelect T="string" @bind-Value="_embeddingProviderOverride" Dense="true" Variant="Variant.Outlined">
+                    <MudSelectItem T="string" Value='@("(domyślny)")'>(domyślny z konfiguracji)</MudSelectItem>
+                    <MudSelectItem T="string" Value='@("Local")'>Local</MudSelectItem>
+                    <MudSelectItem T="string" Value='@("OpenAI")'>OpenAI</MudSelectItem>
+                    <MudSelectItem T="string" Value='@("GoogleGemini")'>GoogleGemini</MudSelectItem>
+                    <MudSelectItem T="string" Value='@("AzureOpenAI")'>AzureOpenAI</MudSelectItem>
+                </MudSelect>
+                <MudText Typo="Typo.subtitle2">Tryb porównania</MudText>
+                <MudButton Variant="Variant.Outlined" Color="Color.Info" StartIcon="@Icons.Material.Filled.Science" OnClick="CompareChunking" Disabled="_isProcessing">
+                    Porównaj: Inteligentne vs Stałe rozmiary
+                </MudButton>
+                <MudText Typo="Typo.subtitle2" Class="mt-2">Metryki porównania (ostatni test)</MudText>
+                @if (_lastCompare is not null)
+                {
+                    <MudTable T="object" Dense="true">
+                        <HeaderContent>
+                            <MudTh></MudTh>
+                            <MudTh>Smart</MudTh>
+                            <MudTh>Fixed</MudTh>
+                        </HeaderContent>
+                        <RowTemplate>
+                            <MudTd>Chunki</MudTd>
+                            <MudTd>@_lastCompare.SmartChunks</MudTd>
+                            <MudTd>@_lastCompare.FixedChunks</MudTd>
+                        </RowTemplate>
+                        <RowTemplate>
+                            <MudTd>Śr. długość</MudTd>
+                            <MudTd>@_lastCompare.SmartAvgLen</MudTd>
+                            <MudTd>@_lastCompare.FixedAvgLen</MudTd>
+                        </RowTemplate>
+                        <RowTemplate>
+                            <MudTd>Pełne zdania (%)</MudTd>
+                            <MudTd>@_lastCompare.SmartFullSentencesPct%</MudTd>
+                            <MudTd>@_lastCompare.FixedFullSentencesPct%</MudTd>
+                        </RowTemplate>
+                    </MudTable>
+                }
+            </MudStack>
+        </MudPaper>
+    </MudItem>
+</MudGrid>
+
+<MudPaper Class="pa-4 mt-4" Elevation="4">
+    <MudText Typo="Typo.h6" GutterBottom="true">
+        <MudIcon Icon="Icons.Material.Filled.List" /> Lista dokumentów
+    </MudText>
+    
+    <MudDataGrid T="DocumentInfo"
+                 Items="@_documents"
+                 Filterable="true"
+                 SortMode="@SortMode.Multiple">
+        <ToolBarContent>
+            <MudStack Row Spacing="2">
+                <MudButton Variant="Variant.Outlined"
+                           Color="Color.Error"
+                           StartIcon="@Icons.Material.Filled.Delete"
+                           OnClick="DeleteSelectedDocuments">
+                    Usuń zaznaczone (@SelectedCount)
+                </MudButton>
+            </MudStack>
+        </ToolBarContent>
+        <Columns>
+            <TemplateColumn>
+                <HeaderTemplate>
+                    <MudCheckBox T="bool" Value="@_selectAll" ValueChanged="OnSelectAllAfter" />
+                </HeaderTemplate>
+                <CellTemplate>
+                    <MudCheckBox T="bool" Value="@context.Item.Selected" ValueChanged="@((bool v) => OnRowSelectedChanged(context.Item, v))" />
+                </CellTemplate>
+            </TemplateColumn>
+            <PropertyColumn Property="x => x.Title" Title="Tytuł" />
+            <PropertyColumn Property="x => x.FileType" Title="Typ" />
+            <PropertyColumn Property="x => x.FileSize" Title="Rozmiar" />
+            <PropertyColumn Property="x => x.ChunkCount" Title="Chunki" />
+            <PropertyColumn Property="x => x.CreatedAt" Title="Dodano" Format="dd.MM.yyyy HH:mm" />
+            <TemplateColumn>
+                <CellTemplate>
+                    <MudStack Row>
+                        <MudTooltip Text="Podgląd dokumentu">
+                            <MudIconButton Icon="@Icons.Material.Filled.Visibility" 
+                                          Size="Size.Small" 
+                                          Color="Color.Primary"
+                                          OnClick="() => ViewDocumentDialog(context.Item)" />
+                        </MudTooltip>
+                        <MudTooltip Text="Chunki dokumentu">
+                            <MudIconButton Icon="@Icons.Material.Filled.Article"
+                                          Size="Size.Small"
+                                          Color="Color.Secondary"
+                                          OnClick="() => ShowChunks(context.Item)" />
+                        </MudTooltip>
+                        <MudTooltip Text="Autolink w grafie">
+                            <MudIconButton Icon="@Icons.Material.Filled.Link" 
+                                          Size="Size.Small" 
+                                          Color="Color.Info"
+                                          OnClick="() => AutoLinkDocument(context.Item)" />
+                        </MudTooltip>
+                        <MudTooltip Text="Usuń dokument">
+                            <MudIconButton Icon="@Icons.Material.Filled.Delete" 
+                                          Size="Size.Small" 
+                                          Color="Color.Error"
+                                          OnClick="() => DeleteDocument(context.Item)" />
+                        </MudTooltip>
+                    </MudStack>
+                </CellTemplate>
+            </TemplateColumn>
+        </Columns>
+    </MudDataGrid>
+</MudPaper>
+
+@if (_showChunkPanel && _docDetail is not null)
+{
+    <MudPaper Class="pa-4 mt-4" Elevation="3">
+        <MudStack Row AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween">
+            <MudText Typo="Typo.h6">
+                <MudIcon Icon="@Icons.Material.Filled.Article" /> Chunki dokumentu: @_docDetail.Title (@_docDetail.Chunks.Count)
+            </MudText>
+            <MudButton Variant="Variant.Outlined" Color="Color.Default" OnClick="HideChunks">Zamknij</MudButton>
+        </MudStack>
+        <MudStack Class="mt-2">
+            <MudTextField T="string" Label="Filtruj po treści" @bind-Value="_chunkFilter" Variant="Variant.Outlined" />
+            <MudTable Items="@FilteredChunks" Dense="true" Hover="true" Bordered="true">
+                <HeaderContent>
+                    <MudTh>#</MudTh>
+                    <MudTh>Długość</MudTh>
+                    <MudTh>Id</MudTh>
+                    <MudTh>Fragment</MudTh>
+                    <MudTh>Data</MudTh>
+                    <MudTh>Akcje</MudTh>
+                </HeaderContent>
+                <RowTemplate>
+                    <MudTd>@context.ChunkIndex</MudTd>
+                    <MudTd>@context.Content?.Length</MudTd>
+                    <MudTd>@context.Id</MudTd>
+                    <MudTd>@Shorten(context.Content)</MudTd>
+                    <MudTd>@context.CreatedAt.ToString("dd.MM.yyyy HH:mm")</MudTd>
+                    <MudTd>
+                        <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="() => ViewChunkDialog(context)">Podgląd</MudButton>
+                        <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Error" Class="ml-2" OnClick="() => DeleteChunk(context)">Usuń</MudButton>
+                    </MudTd>
+                </RowTemplate>
+            </MudTable>
+        </MudStack>
+    </MudPaper>
+}
+
+@code {
+    private List<IBrowserFile> _uploadedFiles = new();
+    private List<DocumentInfo> _documents = new();
+    private HashSet<DocumentInfo> _selected = new();
+    private bool _selectAll = false;
+    private bool _isUploading = false;
+    private bool _isProcessing = false;
+    private bool _disposed = false;
+    private Document? _docDetail;
+    private bool _showChunkPanel = false;
+    private string _chunkFilter = string.Empty;
+    
+    // Statystyki
+    private int _totalDocuments = 0;
+    private int _totalChunks = 0;
+    private int _totalEmbeddings = 0;
+    
+    // Ustawienia
+    private int _chunkSize = 1000;
+    private int _chunkOverlap = 200;
+    private bool _useSmartChunking = true;
+    private bool _generateEmbeddings = true;
+    private bool _autoGraphLink = true;
+    private string _embeddingProviderOverride = "(domyślny)";
+    private CompareMetrics? _lastCompare;
+
+    private readonly CancellationTokenSource _cancellationTokenSource = new();
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            await using (var db = await DbFactory.CreateDbContextAsync())
+            {
+                var ok = await db.Database.CanConnectAsync();
+                if (!ok)
+                {
+                    Snackbar.Add("Brak połączenia z PostgreSQL (pgvector).", Severity.Error);
+                }
+            }
+            await LoadDocuments();
+            await LoadStatistics();
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"Błąd inicjalizacji dokumentów: {ex.Message}", Severity.Error);
+        }
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        _cancellationTokenSource?.Cancel();
+        _cancellationTokenSource?.Dispose();
+    }
+
+    private async Task OnFilesChanged(IReadOnlyList<IBrowserFile> files)
+    {
+        if (_disposed) return;
+        _isUploading = true;
+        SafeStateHasChanged();
+        try
+        {
+            if (files == null || files.Count == 0)
+            {
+                Snackbar.Add("Nie wybrano żadnych plików.", Severity.Info);
+                return;
+            }
+            await Task.Delay(500, _cancellationTokenSource.Token);
+            foreach (var file in files)
+            {
+                _uploadedFiles.Add(file);
+            }
+            Snackbar.Add($"Dodano plików: {files.Count}.", Severity.Success);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"Błąd uploadu: {ex.Message}", Severity.Error);
+        }
+        finally
+        {
+            _isUploading = false;
+            SafeStateHasChanged();
+        }
+    }
+
+    private void RemoveFile(IBrowserFile file)
+    {
+        _uploadedFiles.Remove(file);
+    }
+
+    private async Task ProcessFiles()
+    {
+        if (_disposed) return;
+        _isProcessing = true;
+        SafeStateHasChanged();
+        try
+        {
+            await using (var db = await DbFactory.CreateDbContextAsync())
+            {
+                var ok = await db.Database.CanConnectAsync();
+                if (!ok)
+                {
+                    Snackbar.Add("Brak połączenia z PostgreSQL (pgvector).", Severity.Error);
+                    return;
+                }
+            }
+            await Task.Delay(2000, _cancellationTokenSource.Token);
+            
+            if (_disposed) return;
+            
+            // Realny ingestion do bazy przez RAGService
+            foreach (var file in _uploadedFiles)
+            {
+                var ingest = await RAG.IngestDocumentAsync(file, new DocumentIngestionOptions
+                {
+                    GenerateEmbeddings = _generateEmbeddings,
+                    ExtractInsights = false,
+                    ProcessingOptions = new DocumentProcessingOptions
+                    {
+                        MaxChunkSize = _chunkSize,
+                        ChunkOverlap = _chunkOverlap,
+                        UseSmartChunking = _useSmartChunking,
+                        GenerateEmbeddings = _generateEmbeddings,
+                        EmbeddingProviderOverride = _embeddingProviderOverride == "(domyślny)" ? null : _embeddingProviderOverride
+                    },
+                    Metadata = new Dictionary<string, object> { ["autoGraphLink"] = _autoGraphLink }
+                });
+
+                if (ingest.Success)
+                {
+                    _documents.Add(new DocumentInfo
+                    {
+                        Id = ingest.DocumentId,
+                        Title = file.Name,
+                        FileType = Path.GetExtension(file.Name),
+                        FileSize = FormatFileSize(file.Size),
+                        ChunkCount = ingest.ProcessingResult?.ExtractedChunks ?? 0,
+                        CreatedAt = DateTime.Now
+                    });
+                }
+                else
+                {
+                    Snackbar.Add($"Błąd ingestii '{file.Name}': {ingest.Message}", Severity.Error);
+                }
+            }
+            
+            _uploadedFiles.Clear();
+            Snackbar.Add("Przetwarzanie zakończone.", Severity.Success);
+            
+            await LoadStatistics();
+            SafeStateHasChanged();
+        }
+        catch (OperationCanceledException)
+        {
+            // Component was disposed or cancelled
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"Błąd przetwarzania: {ex.Message}", Severity.Error);
+        }
+        finally
+        {
+            _isProcessing = false;
+            SafeStateHasChanged();
+        }
+    }
+
+    private async Task LoadDocuments()
+    {
+        if (_disposed) return;
+        
+        try
+        {
+            // Pobierz z bazy
+            var docs = await RAG.GetDocumentsAsync(0, 100, _cancellationTokenSource.Token);
+            _documents = docs.Select(d => new DocumentInfo
+            {
+                Id = d.Id,
+                Title = d.Title,
+                FileType = d.FileType ?? "",
+                FileSize = d.FileSizeBytes > 0 ? DocumentExtensions.FormatFileSize(d.FileSizeBytes)
+                    : (d.Metadata != null && d.Metadata.TryGetValue("fileSizeBytes", out var fs) && fs is JsonElement jf && jf.ValueKind == JsonValueKind.Number
+                        ? DocumentExtensions.FormatFileSize(jf.GetInt64())
+                        : (d.Metadata != null && d.Metadata.TryGetValue("fileSizeBytes", out var fs2) && fs2 is long lfs2
+                            ? DocumentExtensions.FormatFileSize(lfs2)
+                            : DocumentExtensions.FormatFileSize(0))),
+                ChunkCount = d.Metadata != null && d.Metadata.TryGetValue("chunk_count", out var cc) && cc is JsonElement je && je.ValueKind == JsonValueKind.Number
+                    ? je.GetInt32()
+                    : (d.Metadata != null && d.Metadata.TryGetValue("chunk_count", out var cc2) && cc2 is int icc2 ? icc2 : (d.Chunks?.Count ?? 0)),
+                CreatedAt = d.CreatedAt
+            }).ToList();
+        }
+        catch (OperationCanceledException)
+        {
+            // Component was disposed or cancelled
+        }
+    }
+
+    private async Task LoadStatistics()
+    {
+        if (_disposed) return;
+        
+        try
+        {
+            await Task.Delay(100, _cancellationTokenSource.Token);
+            
+            if (_disposed) return;
+            
+            _totalDocuments = _documents.Count;
+            _totalChunks = _documents.Sum(d => d.ChunkCount);
+            _totalEmbeddings = _totalChunks; // Assumujemy że każdy chunk ma embedding
+        }
+        catch (OperationCanceledException)
+        {
+            // Component was disposed or cancelled
+        }
+    }
+
+    private async Task ViewDocument(DocumentInfo document)
+    {
+        if (_disposed) return;
+        try
+        {
+            var doc = await RAG.GetDocumentAsync(document.Id, includeEmbeddings: true, _cancellationTokenSource.Token);
+            if (doc is null)
+            {
+                Snackbar.Add("Dokument nie znaleziony.", Severity.Warning);
+                return;
+            }
+            var preview = doc.Content.Length > 800 ? doc.Content.Substring(0, 800) + "..." : doc.Content;
+            Snackbar.Add($"{doc.Title}: {preview}", Severity.Info);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"Błąd podglądu dokumentu: {ex.Message}", Severity.Error);
+        }
+    }
+
+    private async Task ViewDocumentDialog(DocumentInfo document)
+    {
+        if (_disposed) return;
+        try
+        {
+            var doc = await RAG.GetDocumentAsync(document.Id, includeEmbeddings: false, _cancellationTokenSource.Token);
+            if (doc is null)
+            {
+                Snackbar.Add("Dokument nie znaleziony.", Severity.Warning);
+                return;
+            }
+            var parameters = new DialogParameters
+            {
+                [nameof(Components.DocumentPreviewDialog.TitleText)] = doc.Title,
+                [nameof(Components.DocumentPreviewDialog.ContentText)] = doc.Content
+            };
+            var options = new DialogOptions { CloseOnEscapeKey = true, MaxWidth = MaxWidth.ExtraLarge, FullWidth = true };
+            DialogService.Show<Components.DocumentPreviewDialog>(doc.Title, parameters, options);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"Błąd podglądu dokumentu: {ex.Message}", Severity.Error);
+        }
+    }
+
+    private async Task ShowChunks(DocumentInfo document)
+    {
+        if (_disposed) return;
+        try
+        {
+            var doc = await RAG.GetDocumentAsync(document.Id, includeEmbeddings: true, _cancellationTokenSource.Token);
+            if (doc is null)
+            {
+                Snackbar.Add("Dokument nie znaleziony.", Severity.Warning);
+                return;
+            }
+            // Dedup chunków po indeksie (prewencja duplikatów)
+            if (doc.Chunks != null && doc.Chunks.Count > 0)
+            {
+                doc.Chunks = doc.Chunks
+                    .GroupBy(c => c.ChunkIndex)
+                    .Select(g => g.First())
+                    .OrderBy(c => c.ChunkIndex)
+                    .ToList();
+            }
+            _docDetail = doc;
+            _chunkFilter = string.Empty;
+            _showChunkPanel = true;
+            SafeStateHasChanged();
+            Snackbar.Add($"Załadowano chunki: {_docDetail.Chunks.Count}", Severity.Info);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"Błąd ładowania chunków: {ex.Message}", Severity.Error);
+        }
+    }
+
+    private void HideChunks()
+    {
+        _showChunkPanel = false;
+        SafeStateHasChanged();
+    }
+
+    private IEnumerable<TextChunk> FilteredChunks
+        => _docDetail?.Chunks is null || _docDetail.Chunks.Count == 0
+            ? Enumerable.Empty<TextChunk>()
+            : (string.IsNullOrWhiteSpace(_chunkFilter)
+                ? _docDetail.Chunks.OrderBy(c => c.ChunkIndex)
+                : _docDetail.Chunks.Where(c => (c.Content ?? string.Empty).Contains(_chunkFilter, StringComparison.OrdinalIgnoreCase))
+                                   .OrderBy(c => c.ChunkIndex));
+
+    private static string Shorten(string? text)
+    {
+        if (string.IsNullOrEmpty(text)) return "";
+        var t = text.Replace('\n', ' ').Replace("  ", " ").Trim();
+        return t.Length > 300 ? t.Substring(0, 300) + "…" : t;
+    }
+
+    private void ViewChunkDialog(TextChunk chunk)
+    {
+        var parameters = new DialogParameters
+        {
+            [nameof(Components.ChunkPreviewDialog.ChunkIndex)] = chunk.ChunkIndex,
+            [nameof(Components.ChunkPreviewDialog.ContentText)] = chunk.Content ?? string.Empty,
+            [nameof(Components.ChunkPreviewDialog.EmbeddingModel)] = chunk.EmbeddingModel ?? string.Empty
+        };
+        var options = new DialogOptions { CloseOnEscapeKey = true, MaxWidth = MaxWidth.Large, FullWidth = true };
+        DialogService.Show<Components.ChunkPreviewDialog>($"Chunk {chunk.ChunkIndex}", parameters, options);
+    }
+
+    private async Task DeleteChunk(TextChunk chunk)
+    {
+        try
+        {
+            bool? confirm = await DialogService.ShowMessageBox(
+                "Potwierdź usuwanie chunka",
+                $"Usunąć chunka #{chunk.ChunkIndex} ({(chunk.Content?.Length ?? 0)} znaków)?",
+                yesText: "Usuń", cancelText: "Anuluj", options: new DialogOptions { CloseOnEscapeKey = true });
+            if (confirm != true) return;
+
+            var ok = await RAG.VectorStoreDeleteChunkAsync(chunk.Id, _cancellationTokenSource.Token);
+            if (ok)
+            {
+                _docDetail!.Chunks.Remove(chunk);
+                Snackbar.Add("Chunk usunięty.", Severity.Success);
+            }
+            else
+            {
+                Snackbar.Add("Nie udało się usunąć chunka.", Severity.Error);
+            }
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"Błąd usuwania chunka: {ex.Message}", Severity.Error);
+        }
+        finally
+        {
+            SafeStateHasChanged();
+        }
+    }
+
+    private async Task DeleteDocument(DocumentInfo document)
+    {
+        if (_disposed) return;
+        try
+        {
+            var ok = await RAG.DeleteDocumentAsync(document.Id, _cancellationTokenSource.Token);
+            if (!ok)
+            {
+                Snackbar.Add("Nie udało się usunąć dokumentu.", Severity.Error);
+                return;
+            }
+            _documents.Remove(document);
+            await LoadStatistics();
+            SafeStateHasChanged();
+            Snackbar.Add("Dokument usunięty.", Severity.Success);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"Błąd usuwania dokumentu: {ex.Message}", Severity.Error);
+        }
+    }
+
+    private async Task DeleteSelectedDocuments()
+    {
+        if (_disposed) return;
+        try
+        {
+            bool? confirm = await DialogService.ShowMessageBox(
+                "Potwierdź usuwanie",
+                $"Usunąć {SelectedCount} dokument(ów)? Tego nie można cofnąć.",
+                yesText: "Usuń", cancelText: "Anuluj", options: new DialogOptions { CloseOnEscapeKey = true });
+            if (confirm != true) return;
+
+            var toRemove = _selected.ToList();
+            int okCount = 0;
+            foreach (var doc in toRemove)
+            {
+                var ok = await RAG.DeleteDocumentAsync(doc.Id, _cancellationTokenSource.Token);
+                if (ok)
+                {
+                    _documents.Remove(doc);
+                    okCount++;
+                }
+            }
+            _selectAll = false;
+            _selected.Clear();
+            await LoadStatistics();
+            SafeStateHasChanged();
+            Snackbar.Add($"Usunięto {okCount} dokument(ów).", okCount > 0 ? Severity.Success : Severity.Info);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"Błąd zbiorczego usuwania: {ex.Message}", Severity.Error);
+        }
+    }
+
+    private int SelectedCount => _selected.Count;
+
+    private void OnSelectAllAfter(bool value)
+    {
+        _selectAll = value;
+        foreach (var d in _documents)
+        {
+            d.Selected = value;
+            if (value) _selected.Add(d); else _selected.Remove(d);
+        }
+        SafeStateHasChanged();
+    }
+
+    private void OnRowSelectedChanged(DocumentInfo item, bool value)
+    {
+        item.Selected = value;
+        if (value) _selected.Add(item); else _selected.Remove(item);
+        SafeStateHasChanged();
+    }
+
+    private async Task AutoLinkDocument(DocumentInfo document)
+    {
+        if (_disposed) return;
+        try
+        {
+            var created = await RAG.AutoLinkDocumentInGraphAsync(document.Id, 0.6, _cancellationTokenSource.Token);
+            Snackbar.Add($"Autolink: dodano {created} relacji dla '{document.Title}'.", created > 0 ? Severity.Success : Severity.Info);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"Błąd autolinkowania: {ex.Message}", Severity.Error);
+        }
+    }
+
+    private void SafeStateHasChanged()
+    {
+        if (!_disposed)
+        {
+            try
+            {
+                StateHasChanged();
+            }
+            catch (ObjectDisposedException)
+            {
+                // Component was disposed, ignore
+            }
+        }
+    }
+
+    private string FormatFileSize(long bytes)
+    {
+        string[] sizes = { "B", "KB", "MB", "GB" };
+        int order = 0;
+        double size = bytes;
+        
+        while (size >= 1024 && order < sizes.Length - 1)
+        {
+            order++;
+            size /= 1024;
+        }
+        
+        return $"{size:0.#} {sizes[order]}";
+    }
+
+    private static int EstimateAverageChunkLength(RAGAdminPanel.Models.DocumentProcessingResult? pr)
+    {
+        try
+        {
+            var chunks = pr?.Document?.Chunks;
+            if (chunks is null || chunks.Count == 0) return 0;
+            return (int)chunks.Average(c => c.Content?.Length ?? 0);
+        }
+        catch { return 0; }
+    }
+
+    private static int EstimateFullSentencePct(RAGAdminPanel.Models.DocumentProcessingResult? pr)
+    {
+        try
+        {
+            var chunks = pr?.Document?.Chunks;
+            if (chunks is null || chunks.Count == 0) return 0;
+            int full = chunks.Count(c => !string.IsNullOrWhiteSpace(c.Content) && (
+                c.Content!.Trim().EndsWith('.') || c.Content!.Trim().EndsWith('!') || c.Content!.Trim().EndsWith('?')));
+            return (int)Math.Round(100.0 * full / chunks.Count);
+        }
+        catch { return 0; }
+    }
+
+    private async Task CompareChunking()
+    {
+        if (_uploadedFiles.Count == 0)
+        {
+            Snackbar.Add("Dodaj przynajmniej jeden plik do porównania.", Severity.Info);
+            return;
+        }
+
+        _isProcessing = true;
+        SafeStateHasChanged();
+
+        try
+        {
+            // Bierzemy pierwszy plik do porównania
+            var file = _uploadedFiles[0];
+
+            // 1) Inteligentne chunkowanie
+            var smart = await RAG.IngestDocumentAsync(file, new DocumentIngestionOptions
+            {
+                GenerateEmbeddings = _generateEmbeddings,
+                ExtractInsights = false,
+                ProcessingOptions = new DocumentProcessingOptions
+                {
+                    MaxChunkSize = _chunkSize,
+                    ChunkOverlap = _chunkOverlap,
+                    UseSmartChunking = true,
+                    GenerateEmbeddings = _generateEmbeddings,
+                    EmbeddingProviderOverride = _embeddingProviderOverride == "(domyślny)" ? null : _embeddingProviderOverride
+                }
+            });
+
+            // 2) Stały rozmiar (bez smart)
+            var fixedSize = await RAG.IngestDocumentAsync(file, new DocumentIngestionOptions
+            {
+                GenerateEmbeddings = _generateEmbeddings,
+                ExtractInsights = false,
+                ProcessingOptions = new DocumentProcessingOptions
+                {
+                    MaxChunkSize = _chunkSize,
+                    ChunkOverlap = _chunkOverlap,
+                    UseSmartChunking = false,
+                    GenerateEmbeddings = _generateEmbeddings,
+                    EmbeddingProviderOverride = _embeddingProviderOverride == "(domyślny)" ? null : _embeddingProviderOverride
+                }
+            });
+
+            if (smart.Success)
+            {
+                Snackbar.Add($"Smart: {smart.ProcessingResult?.ExtractedChunks ?? 0} chunków, embeddings: {smart.EmbeddingsGenerated}", Severity.Success);
+            }
+            else
+            {
+                Snackbar.Add($"Smart FAIL: {smart.Message}", Severity.Error);
+            }
+
+            if (fixedSize.Success)
+            {
+                Snackbar.Add($"Fixed: {fixedSize.ProcessingResult?.ExtractedChunks ?? 0} chunków, embeddings: {fixedSize.EmbeddingsGenerated}", Severity.Info);
+            }
+            else
+            {
+                Snackbar.Add($"Fixed FAIL: {fixedSize.Message}", Severity.Error);
+            }
+
+            // policz proste metryki
+            _lastCompare = new CompareMetrics
+            {
+                SmartChunks = smart.ProcessingResult?.ExtractedChunks ?? 0,
+                FixedChunks = fixedSize.ProcessingResult?.ExtractedChunks ?? 0,
+                SmartAvgLen = EstimateAverageChunkLength(smart.ProcessingResult),
+                FixedAvgLen = EstimateAverageChunkLength(fixedSize.ProcessingResult),
+                SmartFullSentencesPct = EstimateFullSentencePct(smart.ProcessingResult),
+                FixedFullSentencesPct = EstimateFullSentencePct(fixedSize.ProcessingResult)
+            };
+
+            await LoadDocuments();
+            await LoadStatistics();
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"Błąd porównania: {ex.Message}", Severity.Error);
+        }
+        finally
+        {
+            _isProcessing = false;
+            SafeStateHasChanged();
+        }
+    }
+    public class DocumentInfo
+    {
+        public Guid Id { get; set; }
+        public string Title { get; set; } = "";
+        public string FileType { get; set; } = "";
+        public string FileSize { get; set; } = "";
+        public int ChunkCount { get; set; }
+        public DateTime CreatedAt { get; set; }
+        public bool Selected { get; set; }
+    }
+
+    private sealed class CompareMetrics
+    {
+        public int SmartChunks { get; set; }
+        public int FixedChunks { get; set; }
+        public int SmartAvgLen { get; set; }
+        public int FixedAvgLen { get; set; }
+        public int SmartFullSentencesPct { get; set; }
+        public int FixedFullSentencesPct { get; set; }
+    }
+}

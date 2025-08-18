@@ -1,0 +1,109 @@
+@page "/tenants"
+@using RAGAdminPanel.Data
+@using RAGAdminPanel.Data.Entities
+@using RAGAdminPanel.Services
+@using Microsoft.EntityFrameworkCore
+@inject IDbContextFactory<RAGDbContext> DbFactory
+@inject ITenantProvider TenantProvider
+@inject ISnackbar Snackbar
+
+<PageTitle>Tenants</PageTitle>
+
+<MudContainer Class="mt-4">
+    <MudStack Row Spacing="2" AlignItems="AlignItems.Center">
+        <MudText Typo="Typo.h5">Tenanci</MudText>
+        <MudSpacer />
+        <MudButton Color="Color.Primary" StartIcon="@Icons.Material.Filled.Add" OnClick="CreateTenant">Dodaj</MudButton>
+    </MudStack>
+    <MudTable Items="_tenants" Dense="true" Hover="true" Class="mt-3">
+        <HeaderContent>
+            <MudTh>Aktywny</MudTh>
+            <MudTh>Nazwa</MudTh>
+            <MudTh>Id</MudTh>
+            <MudTh>Utworzono</MudTh>
+            <MudTh></MudTh>
+        </HeaderContent>
+        <RowTemplate>
+            <MudTd>
+                <MudRadioGroup T="Guid" Value="_activeTenant" ValueChanged="OnActiveChanged">
+                    <MudRadio T="Guid" Value="@context.Id" />
+                </MudRadioGroup>
+            </MudTd>
+            <MudTd>
+                <MudTextField @bind-Value="context.Name" Immediate="true" />
+            </MudTd>
+            <MudTd>@context.Id</MudTd>
+            <MudTd>@context.CreatedAt.ToLocalTime()</MudTd>
+            <MudTd>
+                <MudButton Variant="Variant.Text" Color="Color.Primary" OnClick="(()=>Save(context))">Zapisz</MudButton>
+                <MudButton Variant="Variant.Text" Color="Color.Error" OnClick="(()=>Remove(context))">Usuń</MudButton>
+            </MudTd>
+        </RowTemplate>
+    </MudTable>
+</MudContainer>
+
+@code {
+    private List<TenantEntity> _tenants = new();
+    private Guid _activeTenant;
+
+    protected override void OnInitialized()
+    {
+        _activeTenant = TenantProvider.TenantId;
+        using var db = DbFactory.CreateDbContext();
+        _tenants = db.Tenants.AsNoTracking().OrderBy(t => t.CreatedAt).ToList();
+        EnsureDefaultExists();
+    }
+
+    private void EnsureDefaultExists()
+    {
+        if (!_tenants.Any())
+        {
+            var defId = TenantProvider.TenantId == Guid.Empty ? RAGAdminPanel.Services.TenantProvider.DefaultTenant : TenantProvider.TenantId;
+            var def = new TenantEntity { Id = defId, Name = "Default" };
+            using var db = DbFactory.CreateDbContext();
+            db.Tenants.Add(def);
+            db.SaveChanges();
+            _tenants = db.Tenants.AsNoTracking().OrderBy(t => t.CreatedAt).ToList();
+        }
+    }
+
+    private void CreateTenant()
+    {
+        var t = new TenantEntity { Id = Guid.NewGuid(), Name = $"Tenant {_tenants.Count + 1}" };
+        using var db = DbFactory.CreateDbContext();
+        db.Tenants.Add(t);
+        db.SaveChanges();
+        _tenants = db.Tenants.AsNoTracking().OrderBy(t => t.CreatedAt).ToList();
+    }
+
+    private void Save(TenantEntity t)
+    {
+        using var db = DbFactory.CreateDbContext();
+        db.Tenants.Update(t);
+        db.SaveChanges();
+        Snackbar.Add("Zapisano tenanta", Severity.Success);
+    }
+
+    private void Remove(TenantEntity t)
+    {
+        if (t.Id == _activeTenant)
+        {
+            Snackbar.Add("Nie można usunąć aktywnego tenanta", Severity.Warning);
+            return;
+        }
+        using var db = DbFactory.CreateDbContext();
+        db.Tenants.Remove(t);
+        db.SaveChanges();
+        _tenants = db.Tenants.AsNoTracking().OrderBy(t => t.CreatedAt).ToList();
+        Snackbar.Add("Usunięto tenanta", Severity.Info);
+    }
+
+    private void OnActiveChanged(Guid id)
+    {
+        _activeTenant = id;
+        TenantProvider.TenantId = id;
+        Snackbar.Add($"Aktywny tenant: {id}", Severity.Info);
+    }
+}
+
+

@@ -1,0 +1,106 @@
+@inherits LayoutComponentBase
+@using RAGAdminPanel.Components
+@using Microsoft.EntityFrameworkCore
+
+<MudThemeProvider />
+<MudPopoverProvider />
+<MudDialogProvider />
+<MudSnackbarProvider />
+
+<MudLayout>
+    <MudAppBar Elevation="0">
+        <MudIconButton Icon="Icons.Material.Filled.Menu" Color="Color.Inherit" Edge="Edge.Start" OnClick="@((e) => DrawerToggle())" />
+        <MudSpacer />
+        <MudText Typo="Typo.h6">🧠 RAG Admin Panel</MudText>
+        <MudSpacer />
+        <MudSelect T="string" Dense="true" Value="_selectedTenant" ValueChanged="OnTenantChangedValueChanged" Label="Tenant" Variant="Variant.Outlined" Class="mr-2" Style="min-width: 220px">
+            @foreach (var t in _tenants)
+            {
+                <MudSelectItem T="string" Value="@t.Id.ToString()">@t.Name</MudSelectItem>
+            }
+        </MudSelect>
+        <MudIconButton Icon="@Icons.Material.Filled.GroupAdd" Color="Color.Inherit" OnClick="OpenTenantDialog" />
+        <MudIconButton Icon="Icons.Material.Filled.Settings" Color="Color.Inherit" Href="/settings" />
+    </MudAppBar>
+    
+    <MudDrawer Open="_drawerOpen" OpenChanged="@((bool value) => _drawerOpen = value)" Elevation="1">
+        <MudDrawerHeader>
+            <MudText Typo="Typo.h6">🧠 RAG System</MudText>
+        </MudDrawerHeader>
+        <NavMenu />
+    </MudDrawer>
+    
+    <MudMainContent>
+        <MudContainer MaxWidth="MaxWidth.ExtraLarge" Class="my-6 pt-6">
+            @Body
+        </MudContainer>
+    </MudMainContent>
+</MudLayout>
+
+@* Komponenty notyfikacji o API keys *@
+<ApiKeyNotificationComponent />
+<ApiKeyStatusIndicator />
+
+@code {
+    bool _drawerOpen = true;
+    private string _selectedTenant = Services.TenantProvider.DefaultTenant.ToString();
+    private List<TenantVm> _tenants = new() { new TenantVm{ Id = Services.TenantProvider.DefaultTenant, Name = "Default" } };
+    [Inject] public ISnackbar Snackbar { get; set; } = default!;
+    [Inject] public NavigationManager Nav { get; set; } = default!;
+    [Inject] public RAGAdminPanel.Services.ITenantProvider TenantProvider { get; set; } = default!;
+    [Inject] public RAGAdminPanel.Services.ISettingsService SettingsService { get; set; } = default!;
+    [Inject] public IDbContextFactory<RAGAdminPanel.Data.RAGDbContext> DbFactory { get; set; } = default!;
+
+    void DrawerToggle()
+    {
+        _drawerOpen = !_drawerOpen;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        // Załaduj listę tenantów po pierwszym renderze (żeby nie blokować prerenderu)
+        try
+        {
+            var ids = new HashSet<Guid>();
+            await using (var db = await DbFactory.CreateTenantDbContextAsync(TenantProvider))
+            {
+                var fromSettings = await db.UiSettings.Select(s => s.TenantId).Distinct().ToListAsync();
+                foreach (var id in fromSettings) ids.Add(id);
+                var fromConvs = await db.ChatConversations.Select(c => c.TenantId).Distinct().ToListAsync();
+                foreach (var id in fromConvs) ids.Add(id);
+            }
+            if (!ids.Contains(TenantProvider.TenantId)) ids.Add(TenantProvider.TenantId);
+            _tenants = ids.Select(id => new TenantVm { Id = id, Name = id == Services.TenantProvider.DefaultTenant ? "Default" : $"Tenant {id.ToString()[..8]}" }).ToList();
+            _selectedTenant = TenantProvider.TenantId.ToString();
+            StateHasChanged();
+        }
+        catch { }
+    }
+
+    private void OnTenantChanged()
+    {
+        if (Guid.TryParse(_selectedTenant, out var tid))
+        {
+            TenantProvider.TenantId = tid;
+            Snackbar.Add($"Aktywny tenant: {tid}", Severity.Info);
+            Nav.NavigateTo(Nav.Uri, forceLoad: true);
+        }
+    }
+
+    private void OnTenantChangedValueChanged(string value)
+    {
+        _selectedTenant = value;
+        OnTenantChanged();
+    }
+
+    private void OpenTenantDialog()
+    {
+        var newId = Guid.NewGuid();
+        _tenants.Add(new TenantVm { Id = newId, Name = $"Tenant {newId.ToString()[..8]}" });
+        _selectedTenant = newId.ToString();
+        OnTenantChanged();
+    }
+
+    private sealed class TenantVm { public Guid Id { get; set; } public string Name { get; set; } = string.Empty; }
+}

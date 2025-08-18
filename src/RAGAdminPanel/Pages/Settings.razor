@@ -1,0 +1,1019 @@
+@page "/settings"
+@using RAGAdminPanel.Configuration
+@using RAGAdminPanel.Data
+@using RAGAdminPanel.Services
+@using Microsoft.EntityFrameworkCore
+@using Microsoft.Extensions.Options
+@inject IDbContextFactory<RAGDbContext> DbFactory
+@inject IGraphDatabaseService GraphDb
+@inject IEmbeddingService EmbeddingService
+@inject IVectorStoreService VectorStore
+@inject IRAGService RAG
+@inject ISnackbar Snackbar
+@inject IJSRuntime JS
+@inject ISettingsService SettingsService
+@inject NavigationManager Nav
+@inject IOptions<RAGConfiguration> RagConfig
+@inject RAGAdminPanel.Services.IConfigurationManager ConfigManager
+
+<PageTitle>Ustawienia - RAG Admin Panel</PageTitle>
+
+<MudContainer MaxWidth="MaxWidth.Large" Class="mt-4">
+    <MudText Typo="Typo.h3" GutterBottom="true">⚙️ Zaawansowane ustawienia RAG</MudText>
+    
+    <MudTabs Elevation="4" Rounded="true" PanelClass="pa-6">
+        <MudTabPanel Text="🧠 Embeddingi" Icon="@Icons.Material.Filled.Memory">
+            <MudGrid>
+                <MudItem xs="12" md="6">
+                    <MudCard>
+                        <MudCardHeader>
+                            <CardHeaderContent>
+                                <MudText Typo="Typo.h6">Provider embeddingów</MudText>
+                            </CardHeaderContent>
+                        </MudCardHeader>
+                        <MudCardContent>
+                                <MudSelect @bind-Value="@_embeddingProvider" Label="Provider" Variant="Variant.Outlined">
+                                <MudSelectItem Value="@("Local")">🏠 Local (SmartComponents)</MudSelectItem>
+                                <MudSelectItem Value="@("OpenAI")">🤖 OpenAI</MudSelectItem>
+                                <MudSelectItem Value="@("AzureOpenAI")">☁️ Azure OpenAI</MudSelectItem>
+                                <MudSelectItem Value="@("GoogleGemini")">🔍 Google Gemini</MudSelectItem>
+                                    <MudSelectItem Value="@("Ollama")">🧩 Ollama (lokalne)</MudSelectItem>
+                            </MudSelect>
+                            
+                            @if (_embeddingProvider == "OpenAI")
+                            {
+                                <MudTextField @bind-Value="@_openAIApiKey" Label="OpenAI API Key" 
+                                             InputType="InputType.Password" Variant="Variant.Outlined" Class="mt-3"/>
+                                <MudTextField @bind-Value="@_openAIBaseUrl" Label="OpenAI Base URL" Variant="Variant.Outlined" Class="mt-3" Placeholder="https://api.openai.com/v1" />
+                                <MudSelect @bind-Value="@_openAIEmbeddingModel" Label="Model" Variant="Variant.Outlined" Class="mt-3">
+                                    <MudSelectItem Value="@("text-embedding-3-small")">text-embedding-3-small (1536 dim, $0.02/1M)</MudSelectItem>
+                                    <MudSelectItem Value="@("text-embedding-3-large")">text-embedding-3-large (efektywnie 1536 dim, $0.13/1M)</MudSelectItem>
+                                    <MudSelectItem Value="@("text-embedding-ada-002")">text-embedding-ada-002 (1536 dim, $0.10/1M)</MudSelectItem>
+                                </MudSelect>
+                            }
+                            
+                            @if (_embeddingProvider == "GoogleGemini")
+                            {
+                                <MudTextField @bind-Value="@_geminiApiKey" Label="Gemini API Key" 
+                                             InputType="InputType.Password" Variant="Variant.Outlined" Class="mt-3"/>
+                                <MudSelect @bind-Value="@_geminiEmbeddingModel" Label="Model" Variant="Variant.Outlined" Class="mt-3">
+                                    <MudSelectItem Value="@("gemini-embedding-001")">gemini-embedding-001 (768 dim, $0.15/1M)</MudSelectItem>
+                                </MudSelect>
+                            }
+                            
+                            @if (_embeddingProvider == "AzureOpenAI")
+                            {
+                                <MudTextField @bind-Value="@_azureEndpoint" Label="Azure Endpoint" 
+                                             Variant="Variant.Outlined" Class="mt-3"/>
+                                <MudTextField @bind-Value="@_azureApiKey" Label="Azure API Key" 
+                                             InputType="InputType.Password" Variant="Variant.Outlined" Class="mt-3"/>
+                            }
+
+                            @if (_embeddingProvider == "Ollama")
+                            {
+                                <MudText Typo="Typo.body2" Class="mt-3">Korzysta z lokalnego API OpenAI‑compatible. Domyślny adres: http://localhost:11434/v1</MudText>
+                                <MudTextField @bind-Value="@_ollamaBaseUrl" Label="Base URL" Variant="Variant.Outlined" Class="mt-2" />
+                                <MudSelect @bind-Value="@_ollamaEmbeddingModel" Label="Embedding model" Variant="Variant.Outlined" Class="mt-2">
+                                    <MudSelectItem Value="@("nomic-embed-text")">nomic-embed-text</MudSelectItem>
+                                    <MudSelectItem Value="@("mxbai-embed-large")">mxbai-embed-large</MudSelectItem>
+                                </MudSelect>
+                            }
+                        </MudCardContent>
+                    </MudCard>
+                </MudItem>
+                
+                <MudItem xs="12" md="6">
+                    <MudCard>
+                        <MudCardHeader>
+                            <CardHeaderContent>
+                                <MudText Typo="Typo.h6">Informacje o modelu</MudText>
+                            </CardHeaderContent>
+                        </MudCardHeader>
+                        <MudCardContent>
+                            @if (_embeddingProvider == "OpenAI" && !string.IsNullOrEmpty(_openAIEmbeddingModel))
+                            {
+                                var modelInfo = GetOpenAIModelInfo(_openAIEmbeddingModel);
+                                <MudChip T="string" Color="Color.Primary" Size="Size.Small">@modelInfo.Dimensions wymiarów</MudChip>
+                                <MudChip T="string" Color="Color.Secondary" Size="Size.Small">$@modelInfo.Cost/1M tokenów</MudChip>
+                                <MudChip T="string" Color="Color.Info" Size="Size.Small">@modelInfo.MaxTokens max tokenów</MudChip>
+                                <MudText Typo="Typo.body2" Class="mt-2">
+                                    @modelInfo.Description
+                                </MudText>
+                            }
+                            else if (_embeddingProvider == "GoogleGemini")
+                            {
+                                <MudChip T="string" Color="Color.Primary" Size="Size.Small">768-3072 wymiarów</MudChip>
+                                <MudChip T="string" Color="Color.Secondary" Size="Size.Small">$0.15/1M tokenów</MudChip>
+                                <MudChip T="string" Color="Color.Info" Size="Size.Small">2048 max tokenów</MudChip>
+                                <MudText Typo="Typo.body2" Class="mt-2">
+                                    Najnowszy model embeddingów Google z dynamiczną wielkością wektorów i wsparciem dla 100+ języków.
+                                </MudText>
+                            }
+                            else if (_embeddingProvider == "Local")
+                            {
+                                <MudChip T="string" Color="Color.Success" Size="Size.Small">384 wymiary</MudChip>
+                                <MudChip T="string" Color="Color.Success" Size="Size.Small">Darmowy</MudChip>
+                                <MudChip T="string" Color="Color.Info" Size="Size.Small">512 max tokenów</MudChip>
+                                <MudText Typo="Typo.body2" Class="mt-2">
+                                    Lokalny model embeddingów (all-MiniLM-L6-v2) - działa offline, bez kosztów API.
+                                </MudText>
+                            }
+                        </MudCardContent>
+                    </MudCard>
+                </MudItem>
+            </MudGrid>
+        </MudTabPanel>
+
+        <MudTabPanel Text="💬 Chat LLM" Icon="@Icons.Material.Filled.Chat">
+            <MudGrid>
+                <MudItem xs="12" md="6">
+                    <MudCard>
+                        <MudCardHeader>
+                            <CardHeaderContent>
+                                <MudText Typo="Typo.h6">Provider czatu</MudText>
+                            </CardHeaderContent>
+                        </MudCardHeader>
+                        <MudCardContent>
+                            <MudAlert Severity="Severity.Info" Variant="Variant.Text" Dense="true">
+                                Uwaga: ustawienia czatu i klucze API są zapisywane w bazie PostgreSQL (jsonb). Rozważ szyfrowanie sekretów i ograniczenia dostępu.
+                            </MudAlert>
+                                <MudSelect @bind-Value="_chatProvider" Label="Provider" Variant="Variant.Outlined">
+                                <MudSelectItem Value="@("OpenAI")">🤖 OpenAI</MudSelectItem>
+                                <MudSelectItem Value="@("AzureOpenAI")">☁️ Azure OpenAI</MudSelectItem>
+                                <MudSelectItem Value="@("GoogleGemini")">🔍 Google Gemini</MudSelectItem>
+                                <MudSelectItem Value="@("Anthropic")">🧠 Anthropic Claude</MudSelectItem>
+                                <MudSelectItem Value="@("xAI")">🚀 xAI Grok</MudSelectItem>
+                                <MudSelectItem Value="@("Cohere")">🧩 Cohere Command</MudSelectItem>
+                                    <MudSelectItem Value="@("OpenRouter")">🧭 OpenRouter</MudSelectItem>
+                                    <MudSelectItem Value="@("CustomOpenAI")">🔧 Custom OpenAI-compatible</MudSelectItem>
+                            </MudSelect>
+
+                            @if (_chatProvider == "OpenAI")
+                            {
+                                <MudTextField @bind-Value="_chatOpenAIApiKey" Label="OpenAI API Key" InputType="InputType.Password" Variant="Variant.Outlined" Class="mt-3" />
+                                <MudSelect @bind-Value="_chatOpenAIModel" Label="Model" Variant="Variant.Outlined" Class="mt-3">
+                                    <MudSelectItem Value="@("gpt-4o")">gpt-4o</MudSelectItem>
+                                    <MudSelectItem Value="@("gpt-4o-mini")">gpt-4o-mini</MudSelectItem>
+                                </MudSelect>
+                            }
+
+                            @if (_chatProvider == "AzureOpenAI")
+                            {
+                                <MudTextField @bind-Value="_chatAzureEndpoint" Label="Azure Endpoint" Variant="Variant.Outlined" Class="mt-3" />
+                                <MudTextField @bind-Value="_chatAzureApiKey" Label="Azure API Key" InputType="InputType.Password" Variant="Variant.Outlined" Class="mt-3" />
+                                <MudTextField @bind-Value="_chatAzureDeployment" Label="Deployment (Model)" Variant="Variant.Outlined" Class="mt-3" />
+                            }
+
+                            @if (_chatProvider == "GoogleGemini")
+                            {
+                                <MudTextField @bind-Value="_chatGeminiApiKey" Label="Gemini API Key" InputType="InputType.Password" Variant="Variant.Outlined" Class="mt-3" />
+                                <MudSelect @bind-Value="_chatGeminiModel" Label="Model" Variant="Variant.Outlined" Class="mt-3">
+                                    <MudSelectItem Value="@("gemini-2.5-pro")">gemini-2.5-pro</MudSelectItem>
+                                </MudSelect>
+                            }
+
+                            @if (_chatProvider == "OpenRouter")
+                            {
+                                <MudTextField @bind-Value="_openRouterBaseUrl" Label="Base URL" Variant="Variant.Outlined" Class="mt-3" />
+                                <MudTextField @bind-Value="_openRouterApiKey" Label="API Key" InputType="InputType.Password" Variant="Variant.Outlined" Class="mt-3" />
+                                <MudTextField @bind-Value="_openRouterModel" Label="Chat Model" Variant="Variant.Outlined" Class="mt-3" />
+                            }
+
+                            @if (_chatProvider == "CustomOpenAI")
+                            {
+                                <MudTextField @bind-Value="_customOpenAIBaseUrl" Label="Base URL" Variant="Variant.Outlined" Class="mt-3" />
+                                <MudTextField @bind-Value="_customOpenAIApiKey" Label="API Key" InputType="InputType.Password" Variant="Variant.Outlined" Class="mt-3" />
+                                <MudTextField @bind-Value="_customOpenAIChatModel" Label="Chat Model" Variant="Variant.Outlined" Class="mt-3" />
+                                <MudTextField @bind-Value="_customOpenAIEmbeddingModel" Label="Embedding Model" Variant="Variant.Outlined" Class="mt-3" />
+                            }
+
+                            @if (_chatProvider == "Anthropic")
+                            {
+                                <MudTextField @bind-Value="_chatAnthropicApiKey" Label="Anthropic API Key" InputType="InputType.Password" Variant="Variant.Outlined" Class="mt-3" />
+                                <MudSelect @bind-Value="_chatAnthropicModel" Label="Claude Model" Variant="Variant.Outlined" Class="mt-3">
+                                    <MudSelectItem Value="@("claude-3.7-sonnet")">claude-3.7-sonnet</MudSelectItem>
+                                    <MudSelectItem Value="@("claude-3.5-sonnet")">claude-3.5-sonnet</MudSelectItem>
+                                    <MudSelectItem Value="@("claude-3-haiku")">claude-3-haiku</MudSelectItem>
+                                </MudSelect>
+                            }
+
+                            @if (_chatProvider == "xAI")
+                            {
+                                <MudTextField @bind-Value="_chatXaiApiKey" Label="xAI API Key" InputType="InputType.Password" Variant="Variant.Outlined" Class="mt-3" />
+                                <MudSelect @bind-Value="_chatXaiModel" Label="Grok Model" Variant="Variant.Outlined" Class="mt-3">
+                                    <MudSelectItem Value="@("grok-4")">grok-4</MudSelectItem>
+                                    <MudSelectItem Value="@("grok-3")">grok-3</MudSelectItem>
+                                </MudSelect>
+                            }
+
+                            @if (_chatProvider == "Cohere")
+                            {
+                                <MudTextField @bind-Value="_chatCohereApiKey" Label="Cohere API Key" InputType="InputType.Password" Variant="Variant.Outlined" Class="mt-3" />
+                                <MudSelect @bind-Value="_chatCohereModel" Label="Command Model" Variant="Variant.Outlined" Class="mt-3">
+                                    <MudSelectItem Value="@("command-r-plus")">command-r-plus</MudSelectItem>
+                                </MudSelect>
+                            }
+                        </MudCardContent>
+                        <MudCardActions>
+                            <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="SaveToLocalStorage">Zapisz w bazie</MudButton>
+                            <MudButton Variant="Variant.Text" Color="Color.Error" OnClick="ClearLocalStorage">Zresetuj ustawienia</MudButton>
+                        </MudCardActions>
+                    </MudCard>
+                </MudItem>
+            </MudGrid>
+        </MudTabPanel>
+        
+        <MudTabPanel Text="🔄 Reranking" Icon="@Icons.Material.Filled.FilterList">
+            <MudGrid>
+                <MudItem xs="12" md="6">
+                    <MudCard>
+                        <MudCardHeader>
+                            <CardHeaderContent>
+                                <MudStack Row AlignItems="AlignItems.Center" Spacing="1">
+                                    <MudText Typo="Typo.h6">Provider rerankingu</MudText>
+                                    <MudTooltip Text="Wybierz mechanizm sortowania wyników po wyszukiwaniu. Semantic: najszybszy, tani. LLM: najwyższa jakość i uzasadnienia, droższy. Cohere: dedykowany cross-encoder." Placement="Placement.Right">
+                                        <MudIcon Color="Color.Info" Icon="@Icons.Material.Filled.HelpOutline" Style="cursor:pointer"/>
+                                    </MudTooltip>
+                                </MudStack>
+                            </CardHeaderContent>
+                        </MudCardHeader>
+                        <MudCardContent>
+                            <MudSelect @bind-Value="@_rerankingProvider" Label="Provider" Variant="Variant.Outlined">
+                                <MudSelectItem Value="@("Semantic")">📊 Semantic (standardowy)</MudSelectItem>
+                                <MudSelectItem Value="@("LLM")">🤖 LLM-based</MudSelectItem>
+                                <MudSelectItem Value="@("Cohere")">🎯 Cohere Rerank</MudSelectItem>
+                            </MudSelect>
+                            
+                            @if (_rerankingProvider == "LLM")
+                            {
+                                <MudText Typo="Typo.subtitle2" Class="mt-4 mb-2">Wybierz model LLM:</MudText>
+                                <MudSelect @bind-Value="@_llmRerankProvider" Label="LLM Provider" Variant="Variant.Outlined" Class="mt-3">
+                                    <MudSelectItem Value="@("OpenAI")">🤖 OpenAI GPT</MudSelectItem>
+                                    <MudSelectItem Value="@("Anthropic")">🧠 Anthropic Claude</MudSelectItem>
+                                    <MudSelectItem Value="@("xAI")">🚀 xAI Grok</MudSelectItem>
+                                </MudSelect>
+                                
+                                @if (_llmRerankProvider == "Anthropic")
+                                {
+                                    <MudTextField @bind-Value="@_anthropicApiKey" Label="Anthropic API Key" 
+                                                 InputType="InputType.Password" Variant="Variant.Outlined" Class="mt-3"/>
+                                    <MudSelect @bind-Value="@_anthropicModel" Label="Claude Model" Variant="Variant.Outlined" Class="mt-3">
+                                        <MudSelectItem Value="@("claude-3.7-sonnet")">Claude 3.7 Sonnet ($3/$15 per 1M)</MudSelectItem>
+                                        <MudSelectItem Value="@("claude-3.5-sonnet")">Claude 3.5 Sonnet ($3/$15 per 1M)</MudSelectItem>
+                                        <MudSelectItem Value="@("claude-3-haiku")">Claude 3 Haiku ($0.25/$1.25 per 1M)</MudSelectItem>
+                                    </MudSelect>
+                                }
+                                
+                                @if (_llmRerankProvider == "xAI")
+                                {
+                                    <MudTextField @bind-Value="@_xaiApiKey" Label="xAI API Key" 
+                                                 InputType="InputType.Password" Variant="Variant.Outlined" Class="mt-3"/>
+                                    <MudSelect @bind-Value="@_xaiModel" Label="Grok Model" Variant="Variant.Outlined" Class="mt-3">
+                                        <MudSelectItem Value="@("grok-4")">Grok 4 ($3/$15 per 1M)</MudSelectItem>
+                                        <MudSelectItem Value="@("grok-3")">Grok 3 ($2/$10 per 1M)</MudSelectItem>
+                                    </MudSelect>
+                                }
+                            }
+                            
+                            @if (_rerankingProvider == "Cohere")
+                            {
+                                <MudTextField @bind-Value="@_cohereApiKey" Label="Cohere API Key" 
+                                             InputType="InputType.Password" Variant="Variant.Outlined" Class="mt-3"/>
+                                <MudSelect @bind-Value="@_cohereRerankModel" Label="Rerank Model" Variant="Variant.Outlined" Class="mt-3">
+                                    <MudSelectItem Value="@("rerank-v3.5")">rerank-v3.5 (najnowszy, $1/1K searches)</MudSelectItem>
+                                    <MudSelectItem Value="@("rerank-v3")">rerank-v3 ($1/1K searches)</MudSelectItem>
+                                    <MudSelectItem Value="@("rerank-multilingual-v3.0")">rerank-multilingual-v3.0</MudSelectItem>
+                                </MudSelect>
+                            }
+                        </MudCardContent>
+                    </MudCard>
+                </MudItem>
+                
+                <MudItem xs="12" md="6">
+                    <MudCard>
+                        <MudCardHeader>
+                            <CardHeaderContent>
+                                <MudStack Row AlignItems="AlignItems.Center" Spacing="1">
+                                    <MudText Typo="Typo.h6">Szybki model analizy i reranku</MudText>
+                                    <MudTooltip Text="Model używany do krótkiej analizy zapytania (rewrite) i szybkiego rerankingu. Rekomendowany: Gemini 2.5 Flash Lite (bardzo szybki, niski koszt)." Placement="Placement.Right">
+                                        <MudIcon Color="Color.Info" Icon="@Icons.Material.Filled.HelpOutline" Style="cursor:pointer"/>
+                                    </MudTooltip>
+                                </MudStack>
+                            </CardHeaderContent>
+                        </MudCardHeader>
+                        <MudCardContent>
+                            <MudSelect @bind-Value="@_analysisProvider" Label="Provider" Variant="Variant.Outlined">
+                                <MudSelectItem Value="@("GoogleGemini")">🔍 Google Gemini</MudSelectItem>
+                                <MudSelectItem Value="@("OpenAI")">🤖 OpenAI</MudSelectItem>
+                            </MudSelect>
+
+                            @if (_analysisProvider == "GoogleGemini")
+                            {
+                                <MudSelect @bind-Value="@_analysisModelGemini" Label="Model" Variant="Variant.Outlined" Class="mt-3">
+                                    <MudSelectItem Value="@("gemini-2.5-flash-lite")">gemini-2.5-flash-lite (najszybszy)</MudSelectItem>
+                                    <MudSelectItem Value="@("gemini-2.5-flash")">gemini-2.5-flash (szybki, lepsza jakość)</MudSelectItem>
+                                </MudSelect>
+                                <MudText Typo="Typo.caption" Class="mt-1">Flash Lite: minimalny koszt i opóźnienie. Flash: więcej jakości przy niewielkim koszcie opóźnienia.</MudText>
+                            }
+
+                            @if (_analysisProvider == "OpenAI")
+                            {
+                                <MudSelect @bind-Value="@_analysisModelOpenAI" Label="Model" Variant="Variant.Outlined" Class="mt-3">
+                                    <MudSelectItem Value="@("gpt-5-nano")">gpt-5-nano (najszybszy)</MudSelectItem>
+                                    <MudSelectItem Value="@("gpt-4o-mini")">gpt-4o-mini (szybki, lepsza jakość)</MudSelectItem>
+                                </MudSelect>
+                                <MudText Typo="Typo.caption" Class="mt-1">Nano: minimalny koszt i opóźnienie. 4o-mini: lepsze rozumowanie kosztem nieco większej latencji.</MudText>
+                            }
+
+                            <MudCheckBox T="bool" @bind-Checked="_useAnalysisModelAsDefault" Label="Używaj jako domyślnego do rewrite & rerank" Class="mt-2" />
+                            <MudStack Row AlignItems="AlignItems.Center" Spacing="1" Class="mt-2">
+                                <MudTooltip Text="Włącza szczegółowe logowanie kroków pipeline'u RAG (pre‑analysis, retrieval, fuzja, rerank, generacja)." Placement="Placement.Right">
+                                    <MudIcon Color="Color.Info" Icon="@Icons.Material.Filled.HelpOutline" Style="cursor:pointer"/>
+                                </MudTooltip>
+                                <MudSwitch T="bool" @bind-Checked="_verboseLogging" Color="Color.Info" @bind-Checked:after="OnVerboseChanged" />
+                                <MudText Typo="Typo.subtitle2">Szczegółowe logowanie RAG</MudText>
+                            </MudStack>
+                        </MudCardContent>
+                    </MudCard>
+                </MudItem>
+
+                <MudItem xs="12" md="6">
+                    <MudCard>
+                        <MudCardHeader>
+                            <CardHeaderContent>
+                                <MudStack Row AlignItems="AlignItems.Center" Spacing="1">
+                                    <MudText Typo="Typo.h6">Strategia fuzji hybrydowej</MudText>
+                                    <MudTooltip Text="Weighted: mieszanka α·semantic + (1−α)·full‑text + recency. RRF: Reciprocal Rank Fusion – bezpieczna fuzja na rankach (parametr K)." Placement="Placement.Right">
+                                        <MudIcon Color="Color.Info" Icon="@Icons.Material.Filled.HelpOutline" Style="cursor:pointer"/>
+                                    </MudTooltip>
+                                </MudStack>
+                            </CardHeaderContent>
+                        </MudCardHeader>
+                        <MudCardContent>
+                            <MudSelect @bind-Value="@_fusionStrategy" Label="Strategia" Variant="Variant.Outlined">
+                                <MudSelectItem Value="@("Weighted")">Weighted (domyślna)</MudSelectItem>
+                                <MudSelectItem Value="@("RRF")">RRF (Reciprocal Rank Fusion)</MudSelectItem>
+                            </MudSelect>
+                            @if (_fusionStrategy == "Weighted")
+                            {
+                                <MudSlider @bind-Value="_semanticWeight" Min="0" Max="1" Step="0.05" ValueLabel="true" Class="mt-3" />
+                                <MudText Typo="Typo.caption">Waga semantic: @_semanticWeight</MudText>
+                            }
+                            else
+                            {
+                                <MudNumericField @bind-Value="_rrfK" Label="RRF K" Variant="Variant.Outlined" Min="1" Max="200" Class="mt-3" />
+                            }
+                        </MudCardContent>
+                    </MudCard>
+                </MudItem>
+                <MudItem xs="12" md="6">
+                    <MudCard>
+                        <MudCardHeader>
+                            <CardHeaderContent>
+                                <MudText Typo="Typo.h6">Informacje o rerankerze</MudText>
+                            </CardHeaderContent>
+                        </MudCardHeader>
+                        <MudCardContent>
+                            @if (_rerankingProvider == "Cohere")
+                            {
+                                <MudChip T="string" Color="Color.Primary" Size="Size.Small">1000 max dokumentów</MudChip>
+                                <MudChip T="string" Color="Color.Secondary" Size="Size.Small">$1/1K wyszukiwań</MudChip>
+                                <MudChip T="string" Color="Color.Info" Size="Size.Small">Wielojęzyczny</MudChip>
+                                <MudText Typo="Typo.body2" Class="mt-2">
+                                    Dedykowany model rerankingu Cohere - najlepsza jakość dla semantic search, wsparcie dla 100+ języków.
+                                </MudText>
+                            }
+                            else if (_rerankingProvider == "LLM")
+                            {
+                                <MudChip T="string" Color="Color.Warning" Size="Size.Small">Wysokie koszty</MudChip>
+                                <MudChip T="string" Color="Color.Info" Size="Size.Small">Najlepsze rozumowanie</MudChip>
+                                <MudChip T="string" Color="Color.Success" Size="Size.Small">Z uzasadnieniami</MudChip>
+                                <MudText Typo="Typo.body2" Class="mt-2">
+                                    LLM-based reranking używa pełnych modeli językowych do głębokiej analizy relevancji z uzasadnieniami.
+                                </MudText>
+                            }
+                            else
+                            {
+                                <MudChip T="string" Color="Color.Success" Size="Size.Small">Darmowy</MudChip>
+                                <MudChip T="string" Color="Color.Info" Size="Size.Small">Szybki</MudChip>
+                                <MudChip T="string" Color="Color.Primary" Size="Size.Small">Similarity-based</MudChip>
+                                <MudText Typo="Typo.body2" Class="mt-2">
+                                    Standardowy reranking oparty na similarity score - szybki i efektywny kosztowo.
+                                </MudText>
+                            }
+                        </MudCardContent>
+                    </MudCard>
+                </MudItem>
+            </MudGrid>
+        </MudTabPanel>
+        
+        <MudTabPanel Text="💾 Baza danych" Icon="@Icons.Material.Filled.Storage">
+            <MudGrid>
+                <MudItem xs="12" md="6">
+                    <MudCard>
+                        <MudCardHeader>
+                            <CardHeaderContent>
+                                <MudText Typo="Typo.h6">PostgreSQL + pgvector</MudText>
+                            </CardHeaderContent>
+                        </MudCardHeader>
+                        <MudCardContent>
+                            <MudTextField @bind-Value="@_postgresConnectionString" Label="Connection String" 
+                                         Variant="Variant.Outlined" Lines="2"/>
+                            <MudText Typo="Typo.caption" Class="mt-1">
+                                Przykład: Host=localhost;Port=5432;Database=ragdb;Username=postgres;Password=postgres
+                            </MudText>
+                        </MudCardContent>
+                    </MudCard>
+                </MudItem>
+                
+                <MudItem xs="12" md="6">
+                    <MudCard>
+                        <MudCardHeader>
+                            <CardHeaderContent>
+                                <MudText Typo="Typo.h6">Neo4j (Graf wiedzy)</MudText>
+                            </CardHeaderContent>
+                        </MudCardHeader>
+                        <MudCardContent>
+                            <MudTextField @bind-Value="@_neo4jConnectionString" Label="Connection String" 
+                                         Variant="Variant.Outlined"/>
+                            <MudTextField @bind-Value="@_neo4jUsername" Label="Username" 
+                                         Variant="Variant.Outlined" Class="mt-3"/>
+                            <MudTextField @bind-Value="@_neo4jPassword" Label="Password" 
+                                         InputType="InputType.Password" Variant="Variant.Outlined" Class="mt-3"/>
+                        </MudCardContent>
+                    </MudCard>
+                </MudItem>
+
+                <MudItem xs="12" md="6">
+                    <MudCard>
+                        <MudCardHeader>
+                            <CardHeaderContent>
+                                <MudText Typo="Typo.h6">HNSW – parametry indeksu</MudText>
+                            </CardHeaderContent>
+                        </MudCardHeader>
+                        <MudCardContent>
+                            <MudNumericField @bind-Value="_hnswM" Label="m" Variant="Variant.Outlined" Min="4" Max="128" Class="mr-3" />
+                            <MudNumericField @bind-Value="_hnswEfConstruction" Label="ef_construction" Variant="Variant.Outlined" Min="8" Max="512" />
+                            <MudNumericField @bind-Value="_hnswEfSearch" Label="ef_search (zapytania)" Variant="Variant.Outlined" Min="8" Max="512" Class="mt-3" />
+                            <MudText Typo="Typo.caption" Class="mt-1">ef_search jest ustawiany tymczasowo per-zapytanie podczas similarity search.</MudText>
+                        </MudCardContent>
+                        <MudCardActions>
+                            <MudButton Variant="Variant.Outlined" Color="Color.Warning" StartIcon="@Icons.Material.Filled.AutoFixHigh" OnClick="RebuildHnswIndex">Przebuduj indeks HNSW</MudButton>
+                        </MudCardActions>
+                    </MudCard>
+                </MudItem>
+            </MudGrid>
+        </MudTabPanel>
+    </MudTabs>
+    
+    <MudCard Class="mt-6">
+        <MudCardContent>
+            <MudStack Row Spacing="2">
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Large" 
+                           StartIcon="@Icons.Material.Filled.Save"
+                           OnClick="SaveSettings">
+                    Zapisz ustawienia
+                </MudButton>
+                <MudButton Variant="Variant.Outlined" Color="Color.Info" 
+                           StartIcon="@Icons.Material.Filled.Inventory"
+                           OnClick="TestConnections">
+                    Przetestuj połączenia
+                </MudButton>
+                <MudButton Variant="Variant.Outlined" Color="Color.Success" 
+                           StartIcon="@Icons.Material.Filled.Science"
+                           OnClick="TestPgVectorAndIndexes">
+                    Testuj pgvector i indeksy
+                </MudButton>
+                <MudButton Variant="Variant.Outlined" Color="Color.Warning" 
+                           StartIcon="@Icons.Material.Filled.AutoFixHigh"
+                           OnClick="RebuildHnswIndex">
+                    Przebuduj indeks HNSW
+                </MudButton>
+                <MudButton Variant="Variant.Outlined" Color="Color.Secondary"
+                           StartIcon="@Icons.Material.Filled.LibraryAdd"
+                           OnClick="LoadDemoData">
+                    Załaduj dane demo
+                </MudButton>
+                <MudButton Variant="Variant.Outlined" Color="Color.Error"
+                           StartIcon="@Icons.Material.Filled.MedicalServices"
+                           OnClick="FullHealthcheck">
+                    Pełny healthcheck
+                </MudButton>
+                <MudButton Variant="Variant.Text" Color="Color.Info" StartIcon="@Icons.Material.Filled.Description" Href="/docs/RAG_PIPELINE.md" Target="_blank">
+                    Jak działa RAG?
+                </MudButton>
+            </MudStack>
+            <MudText Typo="Typo.caption" Class="mt-2" Align="Align.Center">
+                Uwaga: Niektóre zmiany wymagają restartu aplikacji
+            </MudText>
+        </MudCardContent>
+    </MudCard>
+</MudContainer>
+
+@code {
+    private const string SettingsStorageKey = "rag_ui_settings_v1";
+    private const string SettingsProfile = "default";
+    // Embedding provider settings
+    private string _embeddingProvider = "Local";
+    private string _openAIApiKey = "";
+    private string _openAIBaseUrl = "https://api.openai.com/v1";
+    private string _openAIEmbeddingModel = "text-embedding-3-small";
+    private string _geminiApiKey = "";
+    private string _geminiEmbeddingModel = "gemini-embedding-001";
+    private string _azureEndpoint = "";
+    private string _azureApiKey = "";
+    private string _ollamaBaseUrl = "http://localhost:11434/v1";
+    private string _ollamaEmbeddingModel = "nomic-embed-text";
+    
+    // Reranking provider settings
+    private string _rerankingProvider = "Semantic";
+    private string _llmRerankProvider = "OpenAI";
+    private string _anthropicApiKey = "";
+    private string _anthropicModel = "claude-3.7-sonnet";
+    private string _xaiApiKey = "";
+    private string _xaiModel = "grok-4";
+    private string _cohereApiKey = "";
+    private string _cohereRerankModel = "rerank-v3.5";
+
+    // Analysis/Rerank quick model settings
+    private string _analysisProvider = "GoogleGemini";
+    private string _analysisModelGemini = "gemini-2.5-flash-lite";
+    private string _analysisModelOpenAI = "gpt-4o-mini";
+    private bool _useAnalysisModelAsDefault = true;
+    private bool _verboseLogging = false;
+
+    // Fusion strategy settings
+    private string _fusionStrategy = "Weighted";
+    private double _semanticWeight = 0.7;
+    private int _rrfK = 60;
+    
+    // Database settings
+    private string _postgresConnectionString = "Host=localhost;Port=5432;Database=ragdb;Username=postgres;Password=postgres";
+    private string _neo4jConnectionString = "bolt://localhost:7687";
+    private string _neo4jUsername = "neo4j";
+    private string _neo4jPassword = "password";
+    private int _hnswM = 16;
+    private int _hnswEfConstruction = 64;
+    private int _hnswEfSearch = 100;
+    
+    // Chat LLM settings
+    private string _chatProvider = "OpenAI";
+    private string _chatOpenAIApiKey = "";
+    private string _chatOpenAIModel = "gpt-4o";
+    private string _chatAzureEndpoint = "";
+    private string _chatAzureApiKey = "";
+    private string _chatAzureDeployment = "gpt-4o";
+    private string _chatGeminiApiKey = "";
+    private string _chatGeminiModel = "gemini-2.5-pro";
+    private string _chatAnthropicApiKey = "";
+    private string _chatAnthropicModel = "claude-3.7-sonnet";
+    private string _chatXaiApiKey = "";
+    private string _chatXaiModel = "grok-4";
+    private string _chatCohereApiKey = "";
+    private string _chatCohereModel = "command-r-plus";
+    private string _openRouterBaseUrl = "https://openrouter.ai/api/v1";
+    private string _openRouterApiKey = "";
+    private string _openRouterModel = "openai/gpt-4o";
+    private string _customOpenAIBaseUrl = "https://api.example.com/v1";
+    private string _customOpenAIApiKey = "";
+    private string _customOpenAIChatModel = "gpt-4o";
+    private string _customOpenAIEmbeddingModel = "text-embedding-3-small";
+    
+    private record ModelInfo(int Dimensions, decimal Cost, int MaxTokens, string Description);
+    
+    private ModelInfo GetOpenAIModelInfo(string model) => model switch
+    {
+        "text-embedding-3-small" => new(1536, 0.02m, 8191, "Najbardziej ekonomiczny model OpenAI, świetny do general-purpose wyszukiwania wektorowego."),
+        // Efektywnie clamp do 1536 — backend wymusza dimensions<=1536 dla zgodności z pgvector(1536)
+        "text-embedding-3-large" => new(1536, 0.13m, 8191, "Model large, ale efektywnie 1536 wymiarów (clamp) dla zgodności i kosztów."),
+        "text-embedding-ada-002" => new(1536, 0.10m, 8191, "Legacy model OpenAI, nadal popularny i niezawodny."),
+        _ => new(1536, 0.10m, 8191, "Nieznany model")
+    };
+    
+    private async Task TestConnections()
+    {
+        try
+        {
+            await using (var db = await DbFactory.CreateDbContextAsync())
+            {
+                var dbOk = await db.Database.CanConnectAsync();
+                if (dbOk) Snackbar.Add("PostgreSQL: OK", Severity.Success); else Snackbar.Add("PostgreSQL: Brak połączenia", Severity.Error);
+            }
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"PostgreSQL error: {ex.Message}", Severity.Error);
+        }
+        
+        try
+        {
+            var graphOk = await GraphDb.TestConnectionAsync();
+            if (graphOk) Snackbar.Add("Neo4j: OK", Severity.Success); else Snackbar.Add("Neo4j: Brak połączenia", Severity.Error);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"Neo4j error: {ex.Message}", Severity.Error);
+        }
+        
+        try
+        {
+            var providerInfo = EmbeddingService.GetProviderInfo();
+            var available = await EmbeddingService.IsAvailableAsync();
+            if (available) Snackbar.Add($"Embedding Provider ({providerInfo.Name}): OK", Severity.Success);
+            else Snackbar.Add($"Embedding Provider ({providerInfo.Name}): nie skonfigurowany", Severity.Warning);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"Embedding provider error: {ex.Message}", Severity.Error);
+        }
+    }
+
+    private async Task SaveSettings()
+    {
+        // Prosta walidacja i feedback
+        if (_embeddingProvider == "OpenAI" && string.IsNullOrWhiteSpace(_openAIApiKey))
+        {
+            Snackbar.Add("OpenAI API Key jest wymagany dla providera OpenAI.", Severity.Warning);
+            return;
+        }
+        if (_embeddingProvider == "GoogleGemini" && string.IsNullOrWhiteSpace(_geminiApiKey))
+        {
+            Snackbar.Add("Google Gemini API Key jest wymagany dla providera Google Gemini.", Severity.Warning);
+            return;
+        }
+        if (_embeddingProvider == "AzureOpenAI" && (string.IsNullOrWhiteSpace(_azureEndpoint) || string.IsNullOrWhiteSpace(_azureApiKey)))
+        {
+            Snackbar.Add("Azure OpenAI Endpoint i API Key są wymagane dla providera Azure OpenAI.", Severity.Warning);
+            return;
+        }
+        if (_rerankingProvider == "LLM" && _llmRerankProvider == "Anthropic" && string.IsNullOrWhiteSpace(_anthropicApiKey))
+        {
+            Snackbar.Add("Anthropic API Key jest wymagany dla rerankera Claude.", Severity.Warning);
+            return;
+        }
+        if (_rerankingProvider == "LLM" && _llmRerankProvider == "xAI" && string.IsNullOrWhiteSpace(_xaiApiKey))
+        {
+            Snackbar.Add("xAI API Key jest wymagany dla rerankera Grok.", Severity.Warning);
+            return;
+        }
+        if (_rerankingProvider == "Cohere" && string.IsNullOrWhiteSpace(_cohereApiKey))
+        {
+            Snackbar.Add("Cohere API Key jest wymagany dla rerankera Cohere.", Severity.Warning);
+            return;
+        }
+
+        try
+        {
+            // Zapisz konfigurację embedding providera do bazy danych
+            await SaveEmbeddingSettingsToDatabase();
+            
+            // Dodatkowo zapis do Local Storage dla kompatybilności
+            await SaveToLocalStorage();
+            
+            await Task.Delay(500);
+            Snackbar.Add("Ustawienia zapisane pomyślnie do bazy danych i local storage!", Severity.Success);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"Błąd podczas zapisywania ustawień: {ex.Message}", Severity.Error);
+        }
+    }
+
+    private async Task TestPgVectorAndIndexes()
+    {
+        try
+        {
+            // 1) Sprawdź rozszerzenie pgvector (aliasuj kolumnę jako "Value" dla EF SqlQueryRaw)
+            await using (var db = await DbFactory.CreateDbContextAsync())
+            {
+                var ext = await db.Database.SqlQueryRaw<string>("SELECT extversion AS \"Value\" FROM pg_extension WHERE extname = 'vector'").FirstOrDefaultAsync();
+                if (!string.IsNullOrEmpty(ext))
+                    Snackbar.Add($"pgvector: OK (extversion {ext})", Severity.Success);
+                else
+                    Snackbar.Add("pgvector: Brak rozszerzenia 'vector'", Severity.Warning);
+            }
+
+            // 2) Sprawdź tabelę document_embeddings i indeks HNSW
+            await using (var db = await DbFactory.CreateDbContextAsync())
+            {
+                var table = await db.Database.SqlQueryRaw<int>("SELECT 1 AS \"Value\" FROM information_schema.tables WHERE table_name='document_embeddings'").FirstOrDefaultAsync();
+                if (table == 1)
+                    Snackbar.Add("Tabela document_embeddings: OK", Severity.Success);
+                else
+                    Snackbar.Add("Tabela document_embeddings: NIE ISTNIEJE", Severity.Error);
+            }
+
+            await using (var db = await DbFactory.CreateDbContextAsync())
+            {
+                var indexExists = await db.Database.SqlQueryRaw<int>("SELECT 1 AS \"Value\" FROM pg_indexes WHERE indexname='idx_document_embeddings_vector'").FirstOrDefaultAsync();
+                if (indexExists == 1)
+                    Snackbar.Add("Indeks HNSW (idx_document_embeddings_vector): OK", Severity.Success);
+                else
+                    Snackbar.Add("Indeks HNSW (idx_document_embeddings_vector): NIE ISTNIEJE", Severity.Warning);
+            }
+
+            // 3) Prosty test podobieństwa (jeśli są dane)
+            try
+            {
+                await using var db = await DbFactory.CreateDbContextAsync();
+                var countEmb = await db.Database.SqlQueryRaw<long>("SELECT COUNT(*) AS \"Value\" FROM document_embeddings").FirstOrDefaultAsync();
+                Snackbar.Add($"Liczba embeddingów: {countEmb}", Severity.Info);
+            }
+            catch
+            {
+                // brak tabeli lub uprawnień
+            }
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"Błąd testu pgvector: {ex.Message}", Severity.Error);
+        }
+    }
+
+    private async Task RebuildHnswIndex()
+    {
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            await db.Database.ExecuteSqlRawAsync("DROP INDEX IF EXISTS idx_document_embeddings_vector");
+            await db.Database.ExecuteSqlRawAsync($"CREATE INDEX idx_document_embeddings_vector ON document_embeddings USING hnsw (embedding vector_cosine_ops) WITH (m={_hnswM}, ef_construction={_hnswEfConstruction});");
+            Snackbar.Add("Indeks HNSW przebudowany.", Severity.Success);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"Błąd przebudowy indeksu HNSW: {ex.Message}", Severity.Error);
+        }
+    }
+
+    private async Task LoadDemoData()
+    {
+        try
+        {
+            var title = "RAG Demo – Dokument startowy";
+            var content = "To jest przykładowy dokument dla testów RAG. Zawiera kilka zdań, aby zweryfikować ingest, embeddingi i wyszukiwanie semantyczne.";
+            var ingest = await RAG.IngestTextAsync(title, content, new DocumentIngestionOptions
+            {
+                GenerateEmbeddings = true
+            });
+            if (ingest.Success)
+                Snackbar.Add($"Załadowano dane demo (DocumentId: {ingest.DocumentId})", Severity.Success);
+            else
+                Snackbar.Add($"Błąd ładowania demo: {ingest.Message}", Severity.Error);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"Błąd ładowania demo: {ex.Message}", Severity.Error);
+        }
+    }
+
+    private async Task FullHealthcheck()
+    {
+        try
+        {
+            // 1) Połączenie i rozszerzenie
+            await TestPgVectorAndIndexes();
+
+            // 2) prosty test similarity jeśli są embeddingi
+            long countEmb = 0;
+            try { await using var db = await DbFactory.CreateDbContextAsync(); countEmb = await db.Database.SqlQueryRaw<long>("SELECT COUNT(*) AS \"Value\" FROM document_embeddings").FirstOrDefaultAsync(); }
+            catch { }
+            if (countEmb > 0)
+            {
+                var testVector = new float[1536];
+                testVector[0] = 0.1f; testVector[1] = 0.2f; testVector[2] = 0.3f; // byle nie-zero
+                var results = await VectorStore.SearchSimilarAsync(testVector, 0.0, 3);
+                Snackbar.Add($"Similarity test: {results.Count} wynik(i) (top3)", Severity.Info);
+            }
+            else
+            {
+                Snackbar.Add("Brak embeddingów – pomiń test similarity", Severity.Warning);
+            }
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"Błąd healthchecku: {ex.Message}", Severity.Error);
+        }
+    }
+
+    private sealed class PersistedSettings
+    {
+        public string EmbeddingProvider { get; set; } = "Local";
+        public string OpenAIApiKey { get; set; } = "";
+        public string OpenAIBaseUrl { get; set; } = "https://api.openai.com/v1";
+        public string OpenAIEmbeddingModel { get; set; } = "text-embedding-3-small";
+        public string GeminiApiKey { get; set; } = "";
+        public string GeminiEmbeddingModel { get; set; } = "gemini-embedding-001";
+        public string AzureEndpoint { get; set; } = "";
+        public string AzureApiKey { get; set; } = "";
+        public string OllamaBaseUrl { get; set; } = "http://localhost:11434/v1";
+        public string OllamaEmbeddingModel { get; set; } = "nomic-embed-text";
+
+        public string ChatProvider { get; set; } = "OpenAI";
+        public string ChatOpenAIApiKey { get; set; } = "";
+        public string ChatOpenAIModel { get; set; } = "gpt-4o";
+        public string ChatAzureEndpoint { get; set; } = "";
+        public string ChatAzureApiKey { get; set; } = "";
+        public string ChatAzureDeployment { get; set; } = "gpt-4o";
+        public string ChatGeminiApiKey { get; set; } = "";
+        public string ChatGeminiModel { get; set; } = "gemini-2.5-pro";
+        public string ChatAnthropicApiKey { get; set; } = "";
+        public string ChatAnthropicModel { get; set; } = "claude-3.7-sonnet";
+        public string ChatXaiApiKey { get; set; } = "";
+        public string ChatXaiModel { get; set; } = "grok-4";
+        public string ChatCohereApiKey { get; set; } = "";
+        public string ChatCohereModel { get; set; } = "command-r-plus";
+
+        // Analysis/Rerank quick model
+        public string AnalysisProvider { get; set; } = "GoogleGemini";
+        public string AnalysisModelGemini { get; set; } = "gemini-2.5-flash-lite";
+        public string AnalysisModelOpenAI { get; set; } = "gpt-4o-mini";
+        public bool UseAnalysisModelAsDefault { get; set; } = true;
+
+        // Fusion
+        public string FusionStrategy { get; set; } = "Weighted";
+        public double SemanticWeight { get; set; } = 0.7;
+        public int RrfK { get; set; } = 60;
+        public bool VerboseLogging { get; set; } = false;
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            var dbSettings = await SettingsService.GetUiSettingsAsync(SettingsProfile);
+            if (dbSettings is not null && !string.IsNullOrWhiteSpace(dbSettings.Data))
+            {
+                var s = System.Text.Json.JsonSerializer.Deserialize<PersistedSettings>(dbSettings.Data);
+                if (s is not null)
+                {
+                    _embeddingProvider = s.EmbeddingProvider;
+                    _openAIApiKey = s.OpenAIApiKey;
+                    _openAIBaseUrl = s.OpenAIBaseUrl ?? _openAIBaseUrl;
+                    _openAIEmbeddingModel = s.OpenAIEmbeddingModel;
+                    _geminiApiKey = s.GeminiApiKey;
+                    _geminiEmbeddingModel = s.GeminiEmbeddingModel;
+                    _azureEndpoint = s.AzureEndpoint;
+                    _azureApiKey = s.AzureApiKey;
+                    _ollamaBaseUrl = s.OllamaBaseUrl ?? _ollamaBaseUrl;
+                    _ollamaEmbeddingModel = s.OllamaEmbeddingModel ?? _ollamaEmbeddingModel;
+
+                    _chatProvider = s.ChatProvider;
+                    _chatOpenAIApiKey = s.ChatOpenAIApiKey;
+                    _chatOpenAIModel = s.ChatOpenAIModel;
+                    _chatAzureEndpoint = s.ChatAzureEndpoint;
+                    _chatAzureApiKey = s.ChatAzureApiKey;
+                    _chatAzureDeployment = s.ChatAzureDeployment;
+                    _chatGeminiApiKey = s.ChatGeminiApiKey;
+                    _chatGeminiModel = s.ChatGeminiModel;
+                    _chatAnthropicApiKey = s.ChatAnthropicApiKey;
+                    _chatAnthropicModel = s.ChatAnthropicModel;
+                    _chatXaiApiKey = s.ChatXaiApiKey;
+                    _chatXaiModel = s.ChatXaiModel;
+                    _chatCohereApiKey = s.ChatCohereApiKey;
+                    _chatCohereModel = s.ChatCohereModel;
+
+                    _analysisProvider = s.AnalysisProvider ?? _analysisProvider;
+                    _analysisModelGemini = s.AnalysisModelGemini ?? _analysisModelGemini;
+                    _analysisModelOpenAI = s.AnalysisModelOpenAI ?? _analysisModelOpenAI;
+                    _useAnalysisModelAsDefault = s.UseAnalysisModelAsDefault;
+
+                    _fusionStrategy = s.FusionStrategy ?? _fusionStrategy;
+                    _semanticWeight = s.SemanticWeight;
+                    _rrfK = s.RrfK;
+                    _verboseLogging = s.VerboseLogging;
+                }
+            }
+        }
+        catch { }
+
+        // Załaduj domyślne wartości HNSW z konfiguracji serverowej
+        try
+        {
+            var cfg = RagConfig?.Value?.PostgreSQL;
+            if (cfg is not null)
+            {
+                _hnswM = cfg.HnswM;
+                _hnswEfConstruction = cfg.HnswEfConstruction;
+                _hnswEfSearch = cfg.HnswEfSearch;
+            }
+        }
+        catch { }
+    }
+
+    private async Task SaveEmbeddingSettingsToDatabase()
+    {
+        // Zapisz konfigurację embedding providera do UI Settings (bazy danych)
+        var settingsData = new Dictionary<string, object>();
+        
+        // Ustaw aktywny provider embeddingów
+        settingsData["EmbeddingProvider"] = _embeddingProvider;
+        
+        // Zapisz odpowiednie klucze API w zależności od providera
+        switch (_embeddingProvider.ToLower())
+        {
+            case "openai":
+                settingsData["OpenAIApiKey"] = _openAIApiKey ?? "";
+                settingsData["OpenAIBaseUrl"] = _openAIBaseUrl ?? "https://api.openai.com/v1";
+                settingsData["OpenAIEmbeddingModel"] = _openAIEmbeddingModel ?? "text-embedding-3-small";
+                break;
+                
+            case "googlegemini":
+                settingsData["GoogleGeminiApiKey"] = _geminiApiKey ?? "";
+                settingsData["GoogleGeminiEmbeddingModel"] = _geminiEmbeddingModel ?? "gemini-embedding-001";
+                break;
+                
+            case "azureopenai":
+                settingsData["AzureOpenAIApiKey"] = _azureApiKey ?? "";
+                settingsData["AzureOpenAIEndpoint"] = _azureEndpoint ?? "";
+                break;
+                
+            case "ollama":
+                settingsData["OllamaBaseUrl"] = _ollamaBaseUrl ?? "http://localhost:11434/v1";
+                settingsData["OllamaEmbeddingModel"] = _ollamaEmbeddingModel ?? "nomic-embed-text";
+                break;
+        }
+        
+        // Serialize settings and save to database using SettingsService
+        var json = System.Text.Json.JsonSerializer.Serialize(settingsData);
+        
+        // Get existing UI settings and merge
+        var existingData = new Dictionary<string, object>();
+        var existingSettings = await SettingsService.GetUiSettingsAsync("default");
+        if (existingSettings != null && !string.IsNullOrWhiteSpace(existingSettings.Data))
+        {
+            try
+            {
+                existingData = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, object>>(existingSettings.Data) ?? new();
+            }
+            catch { }
+        }
+        
+        // Update with new embedding settings
+        foreach (var kvp in settingsData)
+        {
+            existingData[kvp.Key] = kvp.Value;
+        }
+        
+        // Save merged settings using SettingsService
+        await SettingsService.SaveUiSettingsAsync("default", existingData);
+    }
+
+    private async Task SaveToLocalStorage()
+    {
+        var s = new PersistedSettings
+        {
+            EmbeddingProvider = _embeddingProvider,
+            OpenAIApiKey = _openAIApiKey,
+            OpenAIBaseUrl = _openAIBaseUrl,
+            OpenAIEmbeddingModel = _openAIEmbeddingModel,
+            GeminiApiKey = _geminiApiKey,
+            GeminiEmbeddingModel = _geminiEmbeddingModel,
+            AzureEndpoint = _azureEndpoint,
+            AzureApiKey = _azureApiKey,
+            OllamaBaseUrl = _ollamaBaseUrl,
+            OllamaEmbeddingModel = _ollamaEmbeddingModel,
+            // rozszerzenia dla Ollama (zapisz w JSON dodatkowe pola)
+            ChatProvider = _chatProvider,
+            ChatOpenAIApiKey = _chatOpenAIApiKey,
+            ChatOpenAIModel = _chatOpenAIModel,
+            ChatAzureEndpoint = _chatAzureEndpoint,
+            ChatAzureApiKey = _chatAzureApiKey,
+            ChatAzureDeployment = _chatAzureDeployment,
+            ChatGeminiApiKey = _chatGeminiApiKey,
+            ChatGeminiModel = _chatGeminiModel,
+            ChatAnthropicApiKey = _chatAnthropicApiKey,
+            ChatAnthropicModel = _chatAnthropicModel,
+            ChatXaiApiKey = _chatXaiApiKey,
+            ChatXaiModel = _chatXaiModel,
+            ChatCohereApiKey = _chatCohereApiKey,
+            ChatCohereModel = _chatCohereModel,
+            AnalysisProvider = _analysisProvider,
+            AnalysisModelGemini = _analysisModelGemini,
+            AnalysisModelOpenAI = _analysisModelOpenAI,
+            UseAnalysisModelAsDefault = _useAnalysisModelAsDefault,
+            FusionStrategy = _fusionStrategy,
+            SemanticWeight = _semanticWeight,
+            RrfK = _rrfK,
+            VerboseLogging = _verboseLogging
+        };
+        await SettingsService.SaveUiSettingsAsync(SettingsProfile, s);
+        Snackbar.Add("Zapisano ustawienia w bazie danych.", Severity.Success);
+        try
+        {
+            // Poinformuj dashboard przez SignalR po stronie klienta
+            await JS.InvokeVoidAsync("(async () => { try { const c = new signalR.HubConnectionBuilder().withUrl('/hubs/settings').build(); await c.start(); await c.invoke('JoinTenant', '00000000-0000-0000-0000-000000000001'); await c.stop(); } catch(e) { console.warn(e); } })");
+        }
+        catch { }
+    }
+
+    private async Task ClearLocalStorage()
+    {
+        await SettingsService.SaveUiSettingsAsync(SettingsProfile, new PersistedSettings());
+        Snackbar.Add("Zresetowano ustawienia (DB).", Severity.Info);
+    }
+
+    private void OnVerboseChanged()
+    {
+        // hook – aktualizacja trwa w pamięci; zapis przez SaveSettings
+    }
+}

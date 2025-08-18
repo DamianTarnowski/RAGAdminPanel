@@ -1,0 +1,290 @@
+@using RAGAdminPanel.Services
+@using Microsoft.AspNetCore.SignalR.Client
+@implements IAsyncDisposable
+@inject IJSRuntime JS
+@inject NavigationManager Navigation
+
+<style>
+    .api-key-notification {
+        position: fixed;
+        top: 20px;
+        right: 20px;
+        z-index: 9999;
+        max-width: 400px;
+        animation: slideInRight 0.3s ease-out;
+    }
+    
+    @@keyframes slideInRight {
+        from {
+            transform: translateX(100%);
+            opacity: 0;
+        }
+        to {
+            transform: translateX(0);
+            opacity: 1;
+        }
+    }
+    
+    .notification-content {
+        background: linear-gradient(135deg, #ff6b6b 0%, #ee5a24 100%);
+        color: white;
+        padding: 16px;
+        border-radius: 8px;
+        box-shadow: 0 4px 12px rgba(0,0,0,0.15);
+        border-left: 4px solid #c23616;
+    }
+    
+    .notification-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        margin-bottom: 8px;
+    }
+    
+    .notification-title {
+        font-weight: bold;
+        font-size: 16px;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+    }
+    
+    .close-btn {
+        background: rgba(255,255,255,0.2);
+        border: none;
+        color: white;
+        border-radius: 4px;
+        padding: 4px 8px;
+        cursor: pointer;
+        font-size: 18px;
+    }
+    
+    .close-btn:hover {
+        background: rgba(255,255,255,0.3);
+    }
+    
+    .notification-message {
+        margin-bottom: 12px;
+        line-height: 1.4;
+    }
+    
+    .notification-actions {
+        display: flex;
+        gap: 8px;
+        flex-wrap: wrap;
+    }
+    
+    .action-btn {
+        background: rgba(255,255,255,0.2);
+        border: 1px solid rgba(255,255,255,0.3);
+        color: white;
+        padding: 6px 12px;
+        border-radius: 4px;
+        cursor: pointer;
+        font-size: 12px;
+        text-decoration: none;
+        transition: all 0.2s;
+    }
+    
+    .action-btn:hover {
+        background: rgba(255,255,255,0.3);
+        color: white;
+        text-decoration: none;
+    }
+    
+    .action-btn.primary {
+        background: rgba(255,255,255,0.9);
+        color: #c23616;
+        font-weight: bold;
+    }
+    
+    .action-btn.primary:hover {
+        background: white;
+        color: #c23616;
+    }
+    
+    .help-text {
+        margin-top: 8px;
+        font-size: 11px;
+        opacity: 0.9;
+        white-space: pre-line;
+    }
+</style>
+
+@if (currentNotification != null)
+{
+    <div class="api-key-notification" @onclick:stopPropagation="true">
+        <div class="notification-content">
+            <div class="notification-header">
+                <div class="notification-title">
+                    🔑 @GetProviderDisplayName(currentNotification.ProviderName)
+                </div>
+                <button class="close-btn" @onclick="DismissNotification">&times;</button>
+            </div>
+            
+            <div class="notification-message">
+                @currentNotification.Message
+            </div>
+            
+            <div class="notification-actions">
+                <a href="@currentNotification.SettingsUrl" class="action-btn primary" @onclick="NavigateToSettings">
+                    ⚙️ Otwórz Ustawienia
+                </a>
+                
+                <button class="action-btn" @onclick="ShowHelp">
+                    ❓ Jak uzyskać klucz?
+                </button>
+                
+                <button class="action-btn" @onclick="DismissNotification">
+                    ✖️ Zamknij
+                </button>
+            </div>
+            
+            @if (showHelp)
+            {
+                <div class="help-text">
+                    @currentNotification.ConfigExample
+                </div>
+            }
+        </div>
+    </div>
+}
+
+@code {
+    private HubConnection? hubConnection;
+    private ApiKeyNotification? currentNotification;
+    private bool showHelp = false;
+    private Timer? dismissTimer;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        // Połącz z SignalR Hub (po pierwszym renderze, żeby nie blokować prerenderu)
+        try
+        {
+            hubConnection = new HubConnectionBuilder()
+                .WithUrl(Navigation.ToAbsoluteUri("/hubs/settings"))
+                .Build();
+
+            hubConnection.On<ApiKeyNotification>("ApiKeyNotification", (notification) =>
+            {
+                InvokeAsync(() =>
+                {
+                    ShowNotification(notification);
+                    StateHasChanged();
+                });
+            });
+
+            await hubConnection.StartAsync();
+        }
+        catch { }
+    }
+
+    private void ShowNotification(ApiKeyNotification notification)
+    {
+        currentNotification = notification;
+        showHelp = false;
+        
+        // Automatyczne zamknięcie po 15 sekundach
+        dismissTimer?.Dispose();
+        dismissTimer = new Timer(_ => InvokeAsync(() =>
+        {
+            DismissNotification();
+            StateHasChanged();
+        }), null, TimeSpan.FromSeconds(15), Timeout.InfiniteTimeSpan);
+    }
+
+    private void DismissNotification()
+    {
+        currentNotification = null;
+        showHelp = false;
+        dismissTimer?.Dispose();
+    }
+
+    private void ShowHelp()
+    {
+        showHelp = !showHelp;
+    }
+
+    private async Task NavigateToSettings()
+    {
+        if (currentNotification != null)
+        {
+            Navigation.NavigateTo(currentNotification.SettingsUrl);
+            DismissNotification();
+        }
+    }
+
+    private static string GetProviderDisplayName(string providerName) => providerName.ToLower() switch
+    {
+        "openai" => "OpenAI",
+        "googlegemini" => "Google Gemini",
+        "anthropic" => "Anthropic Claude",
+        "azureopenai" => "Azure OpenAI",
+        "xai" => "xAI Grok",
+        "cohere" => "Cohere",
+        "openrouter" => "OpenRouter",
+        "customopenai" => "Custom OpenAI",
+        _ => providerName
+    };
+
+    public async ValueTask DisposeAsync()
+    {
+        dismissTimer?.Dispose();
+        
+        if (hubConnection is not null)
+        {
+            await hubConnection.DisposeAsync();
+        }
+    }
+}
+
+@* Komponenty pomocnicze dla różnych typów notyfikacji *@
+
+<ApiKeyStatusIndicator />
+
+@code {
+    /// <summary>
+    /// Komponent pokazujący status konfiguracji API keys w prawym górnym rogu
+    /// </summary>
+    public class ApiKeyStatusIndicatorComponent : ComponentBase, IAsyncDisposable
+    {
+        [Inject] private IApiKeyNotificationService NotificationService { get; set; } = default!;
+        [Inject] private IConfigurationManager ConfigManager { get; set; } = default!;
+        
+        private List<MissingApiKeyInfo> missingKeys = new();
+        private Timer? refreshTimer;
+
+        protected override async Task OnAfterRenderAsync(bool firstRender)
+        {
+            if (!firstRender) return;
+            await RefreshStatus();
+            // Odświeżaj status co 30 sekund (po pierwszym renderze)
+            refreshTimer = new Timer(async _ =>
+            {
+                await InvokeAsync(async () =>
+                {
+                    await RefreshStatus();
+                    StateHasChanged();
+                });
+            }, null, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30));
+        }
+
+        private async Task RefreshStatus()
+        {
+            try
+            {
+                missingKeys = await NotificationService.GetMissingApiKeysAsync();
+            }
+            catch
+            {
+                // Ignoruj błędy refreshu
+            }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            refreshTimer?.Dispose();
+        }
+    }
+}

@@ -1,0 +1,119 @@
+@page "/evaluation"
+@inject RAGAdminPanel.Services.IEvaluationService Eval
+@inject ISnackbar Snackbar
+
+<MudContainer Class="mt-4">
+    <MudText Typo="Typo.h4" GutterBottom="true">📊 Ewaluacja RAG</MudText>
+
+    <MudPaper Class="pa-4 mb-4">
+        <MudStack Row AlignItems="AlignItems.Center" Spacing="2">
+            <MudNumericField @bind-Value="_datasetSize" Label="Rozmiar zbioru" Variant="Variant.Outlined" Min="50" Max="2000" />
+            <MudTextField @bind-Value="_profile" Label="Profil" Variant="Variant.Outlined" />
+            <MudTextField @bind-Value="_botIdText" Label="BotId (opcjonalny)" Variant="Variant.Outlined" />
+            <MudSwitch T="bool" @bind-Checked="_useUiVerbose" Color="Color.Info" />
+            <MudText Typo="Typo.subtitle2">Verbose logging</MudText>
+            <MudSelect @bind-Value="_fusion" Label="Fusion" Variant="Variant.Outlined" Style="min-width:160px">
+                <MudSelectItem Value="@("Weighted")">Weighted</MudSelectItem>
+                <MudSelectItem Value="@("RRF")">RRF</MudSelectItem>
+            </MudSelect>
+            <MudNumericField @bind-Value="_semanticWeight" Label="α" Variant="Variant.Outlined" Min="0" Max="1" Increment="0.05" />
+            <MudNumericField @bind-Value="_rrfK" Label="RRF K" Variant="Variant.Outlined" Min="1" Max="200" />
+            <MudButton Color="Color.Primary" Variant="Variant.Filled" StartIcon="@Icons.Material.Filled.PlayArrow" OnClick="StartEval">Uruchom benchmark</MudButton>
+            <MudButton Color="Color.Info" Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Refresh" OnClick="Load">Odśwież</MudButton>
+        </MudStack>
+    </MudPaper>
+
+    <MudTable Items="_runs" Dense="true" Hover="true">
+        <HeaderContent>
+            <MudTh>Start</MudTh>
+            <MudTh>Status</MudTh>
+            <MudTh>Dataset</MudTh>
+            <MudTh>Faithfulness</MudTh>
+            <MudTh>AnswerRel</MudTh>
+            <MudTh>Hit@5</MudTh>
+            <MudTh>MRR@10</MudTh>
+        </HeaderContent>
+        <RowTemplate>
+            <MudTd>@context.StartedAt.ToLocalTime()</MudTd>
+            <MudTd>@context.Status</MudTd>
+            <MudTd>@context.DatasetSize</MudTd>
+            <MudTd>@GetMetric(context, "faithfulness")</MudTd>
+            <MudTd>@GetMetric(context, "answer_relevancy")</MudTd>
+            <MudTd>@GetMetric(context, "hit@5")</MudTd>
+            <MudTd>@GetMetric(context, "mrr@10")</MudTd>
+        </RowTemplate>
+    </MudTable>
+</MudContainer>
+
+@code {
+    private int _datasetSize = 200;
+    private string _profile = "default";
+    private string _botIdText = string.Empty;
+    private bool _useUiVerbose = false;
+    private string _fusion = "Weighted";
+    private double _semanticWeight = 0.7;
+    private int _rrfK = 60;
+    private List<RAGAdminPanel.Data.Entities.EvaluationRunEntity> _runs = new();
+
+    protected override async Task OnInitializedAsync()
+    {
+        await Load();
+    }
+
+    private async Task Load()
+    {
+        _runs = await Eval.GetRecentEvaluationsAsync(50);
+        StateHasChanged();
+    }
+
+    private async Task StartEval()
+    {
+        try
+        {
+            Guid? botId = null;
+            if (Guid.TryParse(_botIdText, out var parsed)) botId = parsed;
+            var ragOptions = new RAGOptions
+            {
+                UseHybridSearch = true,
+                EnableVerboseLogging = _useUiVerbose,
+                SearchOptions = new SearchOptions
+                {
+                    EnableVerboseLogging = _useUiVerbose,
+                    FusionStrategy = _fusion == "RRF" ? FusionStrategy.RRF : FusionStrategy.Weighted,
+                    SemanticWeight = _semanticWeight,
+                    RrfK = _rrfK,
+                    BotId = botId
+                }
+            };
+            var run = await Eval.StartEvaluationAsync(_datasetSize, _profile, botId, ragOptions);
+            Snackbar.Add($"Uruchomiono ewaluację: {run.Id}", Severity.Success);
+            await Task.Delay(200);
+            await Load();
+        }
+        catch (Exception ex)
+        {
+            var msg = ex.Message;
+            if (msg.Contains("invalid_api_key", StringComparison.OrdinalIgnoreCase) || msg.Contains("Incorrect API key", StringComparison.OrdinalIgnoreCase))
+            {
+                msg += " — Ustaw poprawny API Key w Ustawieniach → Chat LLM (i/lub Analysis), a następnie spróbuj ponownie.";
+            }
+            Snackbar.Add($"Błąd uruchomienia ewaluacji: {msg}", Severity.Error);
+        }
+    }
+
+    private string GetMetric(RAGAdminPanel.Data.Entities.EvaluationRunEntity run, string key)
+    {
+        try
+        {
+            var doc = System.Text.Json.JsonDocument.Parse(run.MetricsJson);
+            if (doc.RootElement.TryGetProperty(key, out var v) && v.ValueKind == System.Text.Json.JsonValueKind.Number)
+            {
+                return v.GetDouble().ToString("F2");
+            }
+        }
+        catch { }
+        return "-";
+    }
+}
+
+

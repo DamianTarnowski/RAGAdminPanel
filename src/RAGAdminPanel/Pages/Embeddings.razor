@@ -1,0 +1,387 @@
+@page "/embeddings"
+@using RAGAdminPanel.Services
+@using RAGAdminPanel.Data
+@using Microsoft.EntityFrameworkCore
+@inject IEmbeddingService EmbeddingService
+@inject ISemanticSearchService SemanticSearch
+@inject IDbContextFactory<RAGDbContext> DbFactory
+@inject IJSRuntime JS
+@inject ISnackbar Snackbar
+
+<PageTitle>Embeddingi</PageTitle>
+
+<MudText Typo="Typo.h3" GutterBottom="true">
+    <MudIcon Icon="Icons.Material.Filled.DataArray" /> Zarządzanie Embeddingami
+</MudText>
+<MudText Typo="Typo.subtitle1" Class="mb-4">
+    Przeglądanie, wyszukiwanie i analiza wektorów embeddingów
+</MudText>
+
+<MudGrid>
+    <MudItem xs="12" md="4">
+        <MudPaper Class="pa-4" Elevation="4">
+            <MudText Typo="Typo.h6" GutterBottom="true">
+                <MudIcon Icon="Icons.Material.Filled.Search" /> Semantic Search
+            </MudText>
+            
+            <MudTextField @bind-Value="_searchQuery"
+                      
+                         Immediate="true"
+                         Label="Wpisz zapytanie" 
+                         Variant="Variant.Outlined" 
+                         Lines="3"
+                         FullWidth="true"
+                         Class="mb-3"
+                         Placeholder="Np. 'jak skonfigurować API?'" />
+            
+            <MudSlider @bind-Value="_similarityThreshold"
+                      Min="0.1" 
+                      Max="1.0" 
+                      Step="0.05"
+                      Color="Color.Primary"
+                      Class="mb-2">
+                Podobieństwo: @_similarityThreshold.ToString("F2")
+            </MudSlider>
+            
+            <MudNumericField @bind-Value="_maxResults"
+                           Label="Maks. wyników" 
+                           Variant="Variant.Outlined" 
+                           Min="1" 
+                           Max="100"
+                           Class="mb-3" />
+            
+            <MudButton Variant="Variant.Filled" 
+                      Color="Color.Primary" 
+                      StartIcon="Icons.Material.Filled.Search"
+                      OnClick="SearchEmbeddings"
+                      FullWidth="true">
+                @if (_isSearching)
+                {
+                    <MudProgressCircular Size="Size.Small" Indeterminate="true" Class="mr-2" />
+                    <MudText>Szukanie...</MudText>
+                }
+                else
+                {
+                    <MudText>Szukaj podobnych</MudText>
+                }
+            </MudButton>
+        </MudPaper>
+        
+        <MudPaper Class="pa-4 mt-4" Elevation="4">
+            <MudText Typo="Typo.h6" GutterBottom="true">
+                <MudIcon Icon="Icons.Material.Filled.Analytics" /> Statystyki
+            </MudText>
+            
+            <MudStack>
+                <MudCard Elevation="1" Class="pa-3">
+                    <MudCardContent>
+                        <MudText Typo="Typo.h5" Color="Color.Primary">@_totalEmbeddings</MudText>
+                        <MudText Typo="Typo.body2">Embeddingi w bazie</MudText>
+                    </MudCardContent>
+                </MudCard>
+                
+                <MudCard Elevation="1" Class="pa-3">
+                    <MudCardContent>
+                        <MudText Typo="Typo.h5" Color="Color.Success">@_avgSimilarity?.ToString("F3")</MudText>
+                        <MudText Typo="Typo.body2">Średnie podobieństwo</MudText>
+                    </MudCardContent>
+                </MudCard>
+                
+                <MudCard Elevation="1" Class="pa-3">
+                    <MudCardContent>
+                        <MudText Typo="Typo.h5" Color="Color.Info">@_providerInfo?.Dimensions</MudText>
+                        <MudText Typo="Typo.body2">Wymiary wektora</MudText>
+                    </MudCardContent>
+                </MudCard>
+            </MudStack>
+        </MudPaper>
+    </MudItem>
+
+    <MudItem xs="12" md="8">
+        <MudPaper Class="pa-4" Elevation="4">
+            <MudText Typo="Typo.h6" GutterBottom="true">
+                <MudIcon Icon="Icons.Material.Filled.List" /> Wyniki wyszukiwania
+            </MudText>
+            
+            @if (!_searchResults.Any() && !_hasSearched)
+            {
+                <MudAlert Severity="Severity.Info">
+                    <MudText>Wprowadź zapytanie i kliknij "Szukaj podobnych" aby zobaczyć wyniki semantic search.</MudText>
+                </MudAlert>
+            }
+            else if (!_searchResults.Any() && _hasSearched)
+            {
+                <MudAlert Severity="Severity.Warning">
+                    <MudText>Nie znaleziono wyników dla zapytania: "<strong>@_lastSearchQuery</strong>"</MudText>
+                </MudAlert>
+            }
+            else
+            {
+                <MudText Typo="Typo.body2" Class="mb-3">
+                    Znaleziono @_searchResults.Count wyników dla: "<strong>@_lastSearchQuery</strong>"
+                </MudText>
+                
+                <MudStack>
+                    @foreach (var result in _searchResults.Take(_maxResults))
+                    {
+                        <MudCard Elevation="2">
+                            <MudCardContent>
+                                <div style="display: flex; justify-content: space-between; align-items: start; margin-bottom: 8px;">
+                                    <MudChip T="string" Size="Size.Small" 
+                                            Color="@GetSimilarityColor(result.Similarity)"
+                                            Label="true">
+                                        @result.Similarity.ToString("F3")
+                                    </MudChip>
+                                    <MudText Typo="Typo.caption" Color="Color.Secondary">
+                                        @result.DocumentTitle
+                                    </MudText>
+                                </div>
+                                
+                                <MudText Typo="Typo.body2" Class="mb-2">
+                                    @result.Content
+                                </MudText>
+                                
+                                <MudStack Row Class="mt-2">
+                                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">
+                                        Chunk @result.ChunkIndex
+                                    </MudChip>
+                                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">
+                                        @result.EmbeddingModel
+                                    </MudChip>
+                                </MudStack>
+                            </MudCardContent>
+                        </MudCard>
+                    }
+                </MudStack>
+            }
+        </MudPaper>
+    </MudItem>
+</MudGrid>
+
+<MudPaper Class="pa-4 mt-4" Elevation="4">
+    <MudText Typo="Typo.h6" GutterBottom="true">
+        <MudIcon Icon="Icons.Material.Filled.TableChart" /> Przeglądanie embeddingów
+    </MudText>
+    
+    <MudDataGrid T="EmbeddingInfo" 
+                Items="@_allEmbeddings" 
+                Filterable="true" 
+                SortMode="@SortMode.Multiple"
+                Virtualize="true"
+                Height="400px">
+        <Columns>
+            <PropertyColumn Property="x => x.DocumentTitle" Title="Dokument" />
+            <PropertyColumn Property="x => x.ChunkIndex" Title="Chunk" />
+            <PropertyColumn Property="x => x.Content" Title="Treść">
+                <CellTemplate>
+                    <MudText Typo="Typo.body2">
+                        @(context.Item.Content.Length > 100 ? context.Item.Content.Substring(0, 100) + "..." : context.Item.Content)
+                    </MudText>
+                </CellTemplate>
+            </PropertyColumn>
+            <PropertyColumn Property="x => x.EmbeddingModel" Title="Model" />
+            <PropertyColumn Property="x => x.CreatedAt" Title="Utworzono" Format="dd.MM.yyyy HH:mm" />
+            <TemplateColumn>
+                <CellTemplate>
+                    <MudStack Row>
+                        <MudIconButton Icon="Icons.Material.Filled.Visibility" 
+                                      Size="Size.Small" 
+                                      Color="Color.Primary"
+                                      OnClick="() => ViewEmbedding(context.Item)" />
+                        <MudIconButton Icon="Icons.Material.Filled.ContentCopy" 
+                                      Size="Size.Small" 
+                                      Color="Color.Secondary"
+                                      OnClick="() => CopyEmbedding(context.Item)" />
+                    </MudStack>
+                </CellTemplate>
+            </TemplateColumn>
+        </Columns>
+    </MudDataGrid>
+</MudPaper>
+
+@code {
+    private string _searchQuery = "";
+    private string _lastSearchQuery = "";
+    private double _similarityThreshold = 0.7;
+    private int _maxResults = 10;
+    private bool _isSearching = false;
+    private bool _hasSearched = false;
+    
+    private List<SearchResult> _searchResults = new();
+    private List<EmbeddingInfo> _allEmbeddings = new();
+    
+    private int _totalEmbeddings = 0;
+    private double? _avgSimilarity = null;
+    private EmbeddingProviderInfo? _providerInfo;
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var canConnect = await db.Database.CanConnectAsync();
+            if (!canConnect)
+            {
+                Snackbar.Add("Brak połączenia z PostgreSQL (pgvector). Sprawdź ustawienia.", Severity.Error);
+            }
+
+            _providerInfo = EmbeddingService.GetProviderInfo();
+            await LoadEmbeddings();
+            await LoadStatistics();
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"Błąd inicjalizacji strony embeddingów: {ex.Message}", Severity.Error);
+        }
+    }
+
+    private async Task SearchEmbeddings()
+    {
+        if (string.IsNullOrWhiteSpace(_searchQuery))
+        {
+            Snackbar.Add("Wpisz zapytanie.", Severity.Warning);
+            return;
+        }
+        
+        _isSearching = true;
+        _lastSearchQuery = _searchQuery;
+        StateHasChanged();
+        
+        try
+        {
+            if (!await EmbeddingService.IsAvailableAsync())
+            {
+                Snackbar.Add("Provider embeddingów nie jest skonfigurowany.", Severity.Error);
+                return;
+            }
+
+            var options = new SearchOptions
+            {
+                SimilarityThreshold = _similarityThreshold,
+                MaxResults = _maxResults,
+                UseReranking = true,
+                RerankingStrategy = RerankingStrategy.Semantic
+            };
+
+            var result = await SemanticSearch.SearchAsync(_searchQuery, options);
+            if (result.Results.Count == 0)
+            {
+                Snackbar.Add("Brak wyników dla podanego zapytania.", Severity.Info);
+                _searchResults.Clear();
+                _avgSimilarity = null;
+                _hasSearched = true;
+                return;
+            }
+
+            _searchResults = result.Results.Select(r => new SearchResult
+            {
+                DocumentTitle = r.DocumentTitle,
+                ChunkIndex = r.ChunkIndex,
+                Content = r.Content,
+                Similarity = r.RerankScore ?? r.SimilarityScore,
+                EmbeddingModel = r.EmbeddingModel
+            }).OrderByDescending(x => x.Similarity).ToList();
+
+            _avgSimilarity = _searchResults.Average(r => r.Similarity);
+            _hasSearched = true;
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"Błąd wyszukiwania: {ex.Message}", Severity.Error);
+            _searchResults.Clear();
+        }
+        finally
+        {
+            _isSearching = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task LoadEmbeddings()
+    {
+        try
+        {
+            // Pobierz ostatnie 200 embeddingów (bez kolumny wektora)
+            var sql = "SELECT e.id AS \"Id\", d.title AS \"DocumentTitle\", e.chunk_index AS \"ChunkIndex\", e.content AS \"Content\", e.embedding_model AS \"EmbeddingModel\", e.created_at AS \"CreatedAt\" FROM document_embeddings e JOIN documents d ON d.id = e.document_id ORDER BY e.created_at DESC LIMIT 200";
+
+            await using var db2 = await DbFactory.CreateDbContextAsync();
+            var rows = await db2.Database.SqlQueryRaw<EmbeddingInfo>(sql).ToListAsync();
+            _allEmbeddings = rows;
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"Błąd ładowania embeddingów: {ex.Message}", Severity.Warning);
+        }
+    }
+
+    private async Task LoadStatistics()
+    {
+        try
+        {
+            try
+            {
+                await using var db3 = await DbFactory.CreateDbContextAsync();
+                _totalEmbeddings = await db3.Database.SqlQueryRaw<int>("SELECT COUNT(*) AS \"Value\" FROM document_embeddings").FirstOrDefaultAsync();
+            }
+            catch
+            {
+                _totalEmbeddings = _allEmbeddings.Count;
+            }
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"Błąd ładowania statystyk: {ex.Message}", Severity.Warning);
+        }
+    }
+
+    private Color GetSimilarityColor(double similarity)
+    {
+        return similarity switch
+        {
+            >= 0.9 => Color.Success,
+            >= 0.7 => Color.Info,
+            >= 0.5 => Color.Warning,
+            _ => Color.Error
+        };
+    }
+
+    private async Task ViewEmbedding(EmbeddingInfo embedding)
+    {
+        // Prosty podgląd treści chunku
+        var preview = embedding.Content?.Length > 500 ? embedding.Content.Substring(0, 500) + "..." : embedding.Content;
+        Snackbar.Add($"{embedding.DocumentTitle} [chunk {embedding.ChunkIndex}]: {preview}", Severity.Info);
+        await Task.CompletedTask;
+    }
+
+    private async Task CopyEmbedding(EmbeddingInfo embedding)
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("navigator.clipboard.writeText", embedding.Content ?? string.Empty);
+            Snackbar.Add("Skopiowano treść chunka do schowka.", Severity.Success);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"Nie udało się skopiować: {ex.Message}", Severity.Error);
+        }
+    }
+
+    public class SearchResult
+    {
+        public string DocumentTitle { get; set; } = "";
+        public int ChunkIndex { get; set; }
+        public string Content { get; set; } = "";
+        public double Similarity { get; set; }
+        public string EmbeddingModel { get; set; } = "";
+    }
+
+    public class EmbeddingInfo
+    {
+        public Guid Id { get; set; }
+        public string DocumentTitle { get; set; } = "";
+        public int ChunkIndex { get; set; }
+        public string Content { get; set; } = "";
+        public string EmbeddingModel { get; set; } = "";
+        public DateTime CreatedAt { get; set; }
+    }
+}

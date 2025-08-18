@@ -1,0 +1,26 @@
+@using MudBlazor
+
+<MudStack Spacing="2">
+    <MudStack Row AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween">
+        <MudText Typo="Typo.h6">Chunk @ChunkIndex</MudText>
+        <MudIconButton Icon="@Icons.Material.Filled.Close" OnClick="Close" />
+    </MudStack>
+    <MudText Typo="Typo.subtitle2">Długość: @((ContentText?.Length ?? 0)) • Model: @EmbeddingModel</MudText>
+    <MudPaper Class="pa-3" Style="max-height:60vh; overflow:auto; white-space:pre-wrap;">
+        @ContentText
+    </MudPaper>
+    <MudStack Row Justify="Justify.FlexEnd">
+        <MudButton Color="Color.Primary" OnClick="Close">Zamknij</MudButton>
+    </MudStack>
+</MudStack>
+
+@code {
+    [CascadingParameter] MudDialogInstance? MudDialog { get; set; }
+    [Parameter] public int ChunkIndex { get; set; }
+    [Parameter] public string ContentText { get; set; } = string.Empty;
+    [Parameter] public string EmbeddingModel { get; set; } = string.Empty;
+
+    private void Close() => MudDialog?.Close(DialogResult.Ok(true));
+}
+
+
