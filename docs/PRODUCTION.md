@@ -1,5 +1,7 @@
 # 🚀 Production Setup Guide
 
+**Materiał archiwalny.** Ta notatka opisuje wcześniejszy etap projektu. Zobacz [aktualną dokumentację](README.md) i [zakres weryfikacji](TESTS.md).
+
 ## 🎯 Overview
 
 This guide covers deploying the RAG system in production environments with enterprise-grade configuration, monitoring, security, and scalability considerations.

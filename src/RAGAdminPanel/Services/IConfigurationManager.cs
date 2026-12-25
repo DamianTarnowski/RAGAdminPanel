@@ -7,6 +7,8 @@ namespace RAGAdminPanel.Services;
 /// </summary>
 public interface IConfigurationManager
 {
+    void Invalidate();
+
     // Pobieranie konfiguracji providerów
     Task<ProviderConfiguration> GetProviderConfigAsync(string providerName, CancellationToken cancellationToken = default);
     Task<ProviderConfiguration> GetEmbeddingProviderConfigAsync(CancellationToken cancellationToken = default);

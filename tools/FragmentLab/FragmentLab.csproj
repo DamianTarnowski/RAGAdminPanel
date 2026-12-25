@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk.BlazorWebAssembly">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <OverrideHtmlAssetPlaceholders>true</OverrideHtmlAssetPlaceholders>
+    <StaticWebAssetSpaFallbackEnabled>true</StaticWebAssetSpaFallbackEnabled>
+    <WebToolPackVersion>11.0.1</WebToolPackVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/RAGAdminPanel.Fragments/RAGAdminPanel.Fragments.csproj" />
+    <PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly" Version="11.0.1" />
+    <PackageReference Include="Microsoft.AspNetCore.Components.Gateway" Version="11.0.1" PrivateAssets="all" />
+  </ItemGroup>
+
+  <!-- Consistent implicit packs for the supported SDK feature band and optional browser workloads. -->
+  <Target Name="PinWebAssemblyPacks" BeforeTargets="ProcessFrameworkReferences">
+    <ItemGroup>
+      <KnownAspNetCorePack Update="Microsoft.AspNetCore.App.Internal.Assets" AspNetCorePackVersion="$(WebToolPackVersion)" />
+      <KnownILLinkPack Update="Microsoft.NET.ILLink.Tasks" ILLinkPackVersion="$(WebToolPackVersion)" />
+      <KnownWebAssemblySdkPack Update="Microsoft.NET.Sdk.WebAssembly.Pack" WebAssemblySdkPackVersion="$(WebToolPackVersion)" />
+    </ItemGroup>
+  </Target>
+</Project>

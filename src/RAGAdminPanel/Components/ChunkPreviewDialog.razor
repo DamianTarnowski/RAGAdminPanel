@@ -1,26 +1,39 @@
-@using MudBlazor
+@using RAGAdminPanel.Fragments
 
-<MudStack Spacing="2">
-    <MudStack Row AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween">
-        <MudText Typo="Typo.h6">Chunk @ChunkIndex</MudText>
-        <MudIconButton Icon="@Icons.Material.Filled.Close" OnClick="Close" />
-    </MudStack>
-    <MudText Typo="Typo.subtitle2">Długość: @((ContentText?.Length ?? 0)) • Model: @EmbeddingModel</MudText>
-    <MudPaper Class="pa-3" Style="max-height:60vh; overflow:auto; white-space:pre-wrap;">
-        @ContentText
-    </MudPaper>
-    <MudStack Row Justify="Justify.FlexEnd">
+<MudDialog>
+    <DialogContent>
+        @if (Located)
+        {
+            var left = SourceExcerpt.At(Source!, Start, 350).Start;
+            var right = SourceExcerpt.At(Source!, End, 210).End;
+            <p class="ra-note">Zakres @Start–@End · koniec wyłączny · @ContentText.Length jednostek UTF-16</p>
+            <div class="ra-excerpt" tabindex="0" role="region" aria-label="Fragment na tle źródła">@(Source![left..Start])<mark>@ContentText</mark>@(Source![End..right])</div>
+        }
+        else
+        {
+            <p class="ra-note">Brak potwierdzonego zakresu w źródle. Wyświetlamy zapisaną treść.</p>
+            <div class="ra-excerpt" tabindex="0" role="region" aria-label="Zapisana treść">@ContentText</div>
+        }
+        @if (!string.IsNullOrEmpty(EmbeddingModel) && EmbeddingModel != "unknown")
+        {
+            <p class="ra-note">Model wektorowy · @EmbeddingModel</p>
+        }
+    </DialogContent>
+    <DialogActions>
         <MudButton Color="Color.Primary" OnClick="Close">Zamknij</MudButton>
-    </MudStack>
-</MudStack>
+    </DialogActions>
+</MudDialog>
 
 @code {
-    [CascadingParameter] MudDialogInstance? MudDialog { get; set; }
+    [CascadingParameter] private IMudDialogInstance? MudDialog { get; set; }
     [Parameter] public int ChunkIndex { get; set; }
     [Parameter] public string ContentText { get; set; } = string.Empty;
     [Parameter] public string EmbeddingModel { get; set; } = string.Empty;
+    [Parameter] public string? Source { get; set; }
+    [Parameter] public int Start { get; set; }
+    [Parameter] public int End { get; set; }
 
+    private bool Located => Source is not null && Start >= 0 && End > Start && End <= Source.Length &&
+        Source.AsSpan(Start..End).SequenceEqual(ContentText);
     private void Close() => MudDialog?.Close(DialogResult.Ok(true));
 }
-
-

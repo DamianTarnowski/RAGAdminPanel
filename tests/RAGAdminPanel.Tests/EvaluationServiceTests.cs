@@ -1,82 +1,76 @@
-using System;
-using System.Threading.Tasks;
-using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Logging;
-using Moq;
-using RAGAdminPanel.Data;
-using RAGAdminPanel.Data.Entities;
+using System.Text.Json;
 using RAGAdminPanel.Services;
 using Xunit;
-using System.Threading;
 
 namespace RAGAdminPanel.Tests;
 
-public class EvaluationServiceTests
+public sealed class EvaluationServiceTests
 {
-    private class TestRAGDbContext : RAGDbContext
+    [Fact]
+    public void ReadRequiresVerifiableEvidenceAndRecomputesScores()
     {
-        public TestRAGDbContext(DbContextOptions<RAGDbContext> options) : base(options) { }
-
-        protected override void OnModelCreating(ModelBuilder modelBuilder)
-        {
-            base.OnModelCreating(modelBuilder);
-            // InMemory provider nie obsługuje Pgvector.Vector – ignoruj property Embedding w testach
-            modelBuilder.Entity<DocumentEmbeddingEntity>().Ignore(e => e.Embedding);
-        }
-    }
-
-    private sealed class TestFactory : IDbContextFactory<RAGDbContext>
-    {
-        private readonly DbContextOptions<RAGDbContext> _options;
-        public TestFactory(DbContextOptions<RAGDbContext> options) { _options = options; }
-        public RAGDbContext CreateDbContext() => new TestRAGDbContext(_options);
-        public ValueTask<RAGDbContext> CreateDbContextAsync(CancellationToken cancellationToken = default) => new(new TestRAGDbContext(_options));
-    }
-
-    private static (RAGDbContext Db, IDbContextFactory<RAGDbContext> Factory) CreateDb()
-    {
-        var options = new DbContextOptionsBuilder<RAGDbContext>()
-            .UseInMemoryDatabase(Guid.NewGuid().ToString())
-            .Options;
-        var db = new TestRAGDbContext(options);
-        var factory = new TestFactory(options);
-        return (db, factory);
+        Assert.Null(RetrievalReport.Read("""{"hit@5":1,"faithfulness":1}"""));
+        Assert.Null(RetrievalReport.Read("{}"));
+        Assert.Null(RetrievalReport.Read("invalid"));
+        var first = Guid.NewGuid();
+        var second = Guid.NewGuid();
+        var other = Guid.NewGuid();
+        var report = RetrievalReport.Score("labels",
+        [
+            new RankedCase([first, second], [other, other, first]),
+            new RankedCase([second], [])
+        ]);
+        Assert.Equal(0.5, report.HitRate);
+        Assert.Equal(0.25, report.MeanReciprocalRank);
+        Assert.Equal(0.25, report.Recall);
+        var recorded = JsonSerializer.Serialize(report with { HitRate = 1 }, JsonSerializerOptions.Web);
+        Assert.Equal(0.5, RetrievalReport.Read(recorded)!.HitRate);
     }
 
     [Fact]
-    public async Task Evaluation_Starts_And_Completes_With_Metrics()
+    public void DuplicateLabelsAndDuplicateHitsHaveOneVote()
     {
-        var (db, factory) = CreateDb();
+        var id = Guid.NewGuid();
+        var other = Guid.NewGuid();
+        var report = RetrievalReport.Score("labels", [new RankedCase([id, id], [other, other, id, id])]);
+        Assert.Equal(2, report.Cases[0].FirstRank);
+        Assert.Equal(1d, report.HitRate);
+        Assert.Equal(0.5d, report.MeanReciprocalRank);
+        Assert.Equal(1d, report.Recall);
+    }
 
-        // Arrange: seed one document for default tenant
-        db.Documents.Add(new DocumentEntity
-        {
-            Id = Guid.NewGuid(),
-            TenantId = TenantProvider.DefaultTenant,
-            Title = "Test Doc",
-            Content = "To jest przykładowa treść dokumentu do ewaluacji.",
-            FileType = "txt",
-            CreatedAt = DateTime.UtcNow
-        });
-        await db.SaveChangesAsync();
+    [Theory]
+    [InlineData(1, 1, 1)]
+    [InlineData(5, 1, 5)]
+    [InlineData(6, 0, 6)]
+    [InlineData(10, 0, 10)]
+    [InlineData(11, 0, 0)]
+    public void CutoffsRespectTheActualPosition(int position, double hit, int divisor)
+    {
+        Guid[] rows = [.. Enumerable.Range(1, 12).Select(_ => Guid.NewGuid())];
+        var report = RetrievalReport.Score("labels", [new RankedCase([rows[position - 1]], rows)]);
+        Assert.Equal(hit, report.HitRate);
+        Assert.Equal(divisor == 0 ? 0 : 1d / divisor, report.MeanReciprocalRank, 10);
+        Assert.Equal(position > 10 ? 0d : 1d, report.Recall);
+    }
 
-        var tenant = new TenantProvider();
-        var logger = new Mock<ILogger<EvaluationService>>();
-        var svc = new EvaluationService(factory, logger.Object, tenant);
+    [Theory]
+    [InlineData("")]
+    [InlineData("{}")]
+    [InlineData("null")]
+    [InlineData("{\"query\":\"a\",\"expected_document_ids\":[]}")]
+    [InlineData("{\"query\":\"a\",\"expected_document_ids\":[\"wrong\"]}")]
+    public void InvalidQuestionsCannotProduceScores(string text) =>
+        Assert.True(RetrievalReport.Parse(text) is InvalidQuestion);
 
-        // Act
-        var run = await svc.StartEvaluationAsync(datasetSize: 10, profile: "default");
-
-        // Poczekaj chwilę na background task
-        await Task.Delay(1500);
-
-        var completed = await svc.GetEvaluationAsync(run.Id);
-
-        // Assert
-        Assert.NotNull(completed);
-        Assert.Equal("Success", completed!.Status);
-        Assert.False(string.IsNullOrWhiteSpace(completed.MetricsJson));
+    [Fact]
+    public void JsonLinesKeepUserQuestionsAndValidateTheWholeDataset()
+    {
+        var id = Guid.NewGuid();
+        var line = JsonSerializer.Serialize(new RetrievalQuestion("Jak wejść na szlak?", [id]));
+        var accepted = Assert.IsType<QuestionSet>(RetrievalReport.Parse(line + "\r\n").Value);
+        Assert.Equal(id, Assert.Single(accepted.Questions).Expected.Single());
+        var invalid = Assert.IsType<InvalidQuestion>(RetrievalReport.Parse(line + "\n{}").Value);
+        Assert.Contains("2", invalid.Message);
     }
 }
-
-

@@ -1,5 +1,7 @@
 # 🗺️ RAG ROADMAP — Jak zbudować najlepszy RAG na świecie
 
+**Materiał archiwalny.** Ta notatka opisuje wcześniejszy etap projektu. Zobacz [aktualną dokumentację](README.md) i [zakres weryfikacji](TESTS.md).
+
 ## 🎯 Wizja i zasady
 - **Fakty ponad halucynacje**: twarde ugruntowanie odpowiedzi, jawne źródła, śladowanie wpływu kontekstu.
 - **Szybkość i koszt**: < 1.5 s P95 dla zapytań „zimnych”, < 800 ms P95 dla „gorących”; $ optymalizacja tokenów.

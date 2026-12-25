@@ -13,18 +13,55 @@ using Moq;
 using RAGAdminPanel.Data;
 using RAGAdminPanel.Models;
 using RAGAdminPanel.Services;
-using Microsoft.EntityFrameworkCore;
 using Xunit;
 
 namespace RAGAdminPanel.Tests;
 
 public class RAGPipelineIntegrationTests
 {
+    private sealed class LiveFactAttribute : FactAttribute
+    {
+        public LiveFactAttribute(string provider)
+        {
+            if (Environment.GetEnvironmentVariable("RUN_LIVE_TESTS") != "1" ||
+                !string.Equals(Environment.GetEnvironmentVariable("RAG_TEST_PROVIDER"), provider,
+                    StringComparison.OrdinalIgnoreCase))
+                Skip = $"Set RUN_LIVE_TESTS=1 and RAG_TEST_PROVIDER={provider} to use a real provider.";
+        }
+    }
+
+    private static IConfiguration Settings()
+    {
+        var path = Environment.GetEnvironmentVariable("RAG_TEST_SETTINGS")
+            ?? Path.Combine(AppContext.BaseDirectory, "appsettings.Local.json");
+        return new ConfigurationBuilder().AddJsonFile(Path.GetFullPath(path), optional: true)
+            .AddUserSecrets<RAGAdminPanel.Services.RAGService>(optional: true)
+            .AddEnvironmentVariables().Build();
+    }
+
+    private static string Model(string provider)
+    {
+        var model = Settings()[$"RAG:{provider}:ChatModel"];
+        return !string.IsNullOrWhiteSpace(model) ? model :
+            throw new InvalidOperationException($"Wybierz model do testów dla {provider}.");
+    }
+    private static ProviderConfiguration SelectedProvider()
+    {
+        var config = Settings();
+        var provider = string.Equals(Environment.GetEnvironmentVariable("RAG_TEST_PROVIDER"),
+            "Gemini", StringComparison.OrdinalIgnoreCase) ? "GoogleGemini" : "OpenAI";
+        return new ProviderConfiguration
+        {
+            ProviderName = provider,
+            ApiKey = config[$"RAG:{provider}:ApiKey"] ?? string.Empty,
+            BaseUrl = config[$"RAG:{provider}:BaseUrl"] ?? string.Empty,
+            ChatModel = Model(provider)
+        };
+    }
+
     private static (Kernel? Kernel, string? Reason) TryBuildGeminiKernel()
     {
-        var cfg = new ConfigurationBuilder()
-            .AddUserSecrets<RAGAdminPanel.Services.RAGService>(optional: true)
-            .Build();
+        var cfg = Settings();
 
         var apiKey = cfg["RAG:GoogleGemini:ApiKey"];
         var enabled = cfg["RAG:GoogleGemini:EnableOpenAICompat"];
@@ -48,7 +85,7 @@ public class RAGPipelineIntegrationTests
         http.DefaultRequestHeaders.Add("x-goog-api-key", apiKey);
 
         kb.AddOpenAIChatCompletion(
-            modelId: "gemini-2.5-flash-lite",
+            modelId: Model("GoogleGemini"),
             apiKey: "custom",
             httpClient: http);
 
@@ -59,10 +96,7 @@ public class RAGPipelineIntegrationTests
 
     private static (Kernel? Kernel, string? Reason) TryBuildOpenAIKernel()
     {
-        var cfg = new ConfigurationBuilder()
-            // Load user-secrets from the main Web project (RAGAdminPanel)
-            .AddUserSecrets<RAGAdminPanel.Services.RAGService>(optional: true)
-            .Build();
+        var cfg = Settings();
 
         var apiKey = cfg["RAG:OpenAI:ApiKey"];
         if (string.IsNullOrWhiteSpace(apiKey))
@@ -72,7 +106,7 @@ public class RAGPipelineIntegrationTests
 
         var services = new ServiceCollection();
         var kb = services.AddKernel();
-        kb.AddOpenAIChatCompletion(modelId: "gpt-4o-mini", apiKey: apiKey);
+        kb.AddOpenAIChatCompletion(modelId: Model("OpenAI"), apiKey: apiKey);
         var provider = services.BuildServiceProvider();
         var kernel = provider.GetRequiredService<Kernel>();
         return (kernel, null);
@@ -86,19 +120,17 @@ public class RAGPipelineIntegrationTests
         return new RAGDbContext(options);
     }
 
-    [Fact]
+    [Trait("Category", "Live")]
+    [LiveFact("OpenAI")]
     public async Task LLM_CheckModelHealth_Works_With_OpenAI_Key()
     {
         var (kernel, reason) = TryBuildOpenAIKernel();
-        if (kernel is null)
-        {
-            throw new SkipException($"Pomijam test: {reason}");
-        }
+        if (kernel is null) throw new InvalidOperationException(reason);
 
         var logger = new Mock<ILogger<LLMService>>();
         var cfg = new Mock<RAGAdminPanel.Services.IConfigurationManager>();
         cfg.Setup(m => m.GetValidatedProviderConfigAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
-           .ReturnsAsync(new ProviderConfiguration { ProviderName = "OpenAI", ApiKey = "k", BaseUrl = "https://api.openai.com/v1", ChatModel = "gpt-4o" });
+            .ReturnsAsync(SelectedProvider());
         var notif = new Mock<IApiKeyNotificationService>();
         var llm = new LLMService(kernel!, logger.Object, cfg.Object, notif.Object);
 
@@ -106,16 +138,17 @@ public class RAGPipelineIntegrationTests
         Assert.True(health.IsAvailable);
     }
 
-    [Fact]
+    [Trait("Category", "Live")]
+    [LiveFact("Gemini")]
     public async Task LLM_CheckModelHealth_Works_With_Gemini_Key()
     {
         var (kernel, reason) = TryBuildGeminiKernel();
-        if (kernel is null) return; // traktuj jako soft-skip
+        if (kernel is null) throw new InvalidOperationException(reason);
 
         var logger = new Mock<ILogger<LLMService>>();
         var cfg2 = new Mock<RAGAdminPanel.Services.IConfigurationManager>();
         cfg2.Setup(m => m.GetValidatedProviderConfigAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new ProviderConfiguration { ProviderName = "OpenAI", ApiKey = "k", BaseUrl = "https://api.openai.com/v1", ChatModel = "gpt-4o" });
+             .ReturnsAsync(SelectedProvider());
         var notif2 = new Mock<IApiKeyNotificationService>();
         var llm = new LLMService(kernel!, logger.Object, cfg2.Object, notif2.Object);
 
@@ -123,14 +156,12 @@ public class RAGPipelineIntegrationTests
         Assert.True(health.IsAvailable);
     }
 
-    [Fact]
+    [Trait("Category", "Live")]
+    [LiveFact("OpenAI")]
     public async Task RAG_EndToEnd_QueryAsync_With_OpenAI_LLM()
     {
         var (kernel, reason) = TryBuildOpenAIKernel();
-        if (kernel is null)
-        {
-            throw new SkipException($"Pomijam test: {reason}");
-        }
+        if (kernel is null) throw new InvalidOperationException(reason);
 
         using var db = CreateDb();
         var options1 = new DbContextOptionsBuilder<RAGDbContext>()
@@ -164,7 +195,7 @@ public class RAGPipelineIntegrationTests
         var llmLogger = new Mock<ILogger<LLMService>>();
         var cfg = new Mock<RAGAdminPanel.Services.IConfigurationManager>();
         cfg.Setup(m => m.GetValidatedProviderConfigAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
-           .ReturnsAsync(new ProviderConfiguration { ProviderName = "OpenAI", ApiKey = "k", BaseUrl = "https://api.openai.com/v1", ChatModel = "gpt-4o" });
+            .ReturnsAsync(SelectedProvider());
         var notif = new Mock<IApiKeyNotificationService>();
         var llm = new LLMService(kernel!, llmLogger.Object, cfg.Object, notif.Object);
 
@@ -189,11 +220,12 @@ public class RAGPipelineIntegrationTests
         Assert.True(resp.LLMResponse.Metadata.TokensUsed > 0);
     }
 
-    [Fact]
+    [Trait("Category", "Live")]
+    [LiveFact("Gemini")]
     public async Task RAG_EndToEnd_QueryAsync_With_Gemini_LLM()
     {
         var (kernel, reason) = TryBuildGeminiKernel();
-        if (kernel is null) return; // traktuj jako soft-skip
+        if (kernel is null) throw new InvalidOperationException(reason);
 
         using var db = CreateDb();
         var options2 = new DbContextOptionsBuilder<RAGDbContext>()
@@ -226,7 +258,7 @@ public class RAGPipelineIntegrationTests
         var llmLogger = new Mock<ILogger<LLMService>>();
         var cfg = new Mock<RAGAdminPanel.Services.IConfigurationManager>();
         cfg.Setup(m => m.GetValidatedProviderConfigAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
-           .ReturnsAsync(new ProviderConfiguration { ProviderName = "OpenAI", ApiKey = "k", BaseUrl = "https://api.openai.com/v1", ChatModel = "gpt-4o" });
+            .ReturnsAsync(SelectedProvider());
         var notif = new Mock<IApiKeyNotificationService>();
         var llm = new LLMService(kernel!, llmLogger.Object, cfg.Object, notif.Object);
 
@@ -250,9 +282,4 @@ public class RAGPipelineIntegrationTests
         Assert.False(string.IsNullOrWhiteSpace(resp.Response));
         Assert.True(resp.LLMResponse.Metadata.TokensUsed > 0);
     }
-}
-
-public sealed class SkipException : Xunit.Sdk.XunitException
-{
-    public SkipException(string message) : base(message) { }
 }

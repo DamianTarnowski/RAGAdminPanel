@@ -1,29 +1,16 @@
-<MudNavMenu>
-    <MudNavLink Href="/" Match="NavLinkMatch.All" Icon="Icons.Material.Filled.Dashboard">
-        Dashboard
-    </MudNavLink>
-    <MudNavLink Href="/documents" Icon="Icons.Material.Filled.Description">
-        Dokumenty
-    </MudNavLink>
-    <MudNavLink Href="/embeddings" Icon="Icons.Material.Filled.DataArray">
-        Embeddingi
-    </MudNavLink>
-    <MudNavLink Href="/testing" Icon="Icons.Material.Filled.Science">
-        Testowanie
-    </MudNavLink>
-    <MudNavLink Href="/chat" Icon="Icons.Material.Filled.Chat">
-        Chat
-    </MudNavLink>
-    <MudNavLink Href="/bots" Icon="Icons.Material.Filled.SmartToy">
-        Bots
-    </MudNavLink>
-    <MudNavLink Href="/tenants" Icon="Icons.Material.Filled.Group">
-        Tenants
-    </MudNavLink>
-    <MudNavLink Href="/graph" Icon="Icons.Material.Filled.AccountTree">
-        Graf wiedzy
-    </MudNavLink>
-    <MudNavLink Href="/settings" Icon="Icons.Material.Filled.Settings">
-        Ustawienia
-    </MudNavLink>
-</MudNavMenu>
+<nav class="ra-nav" aria-label="Główne">
+    <span>Biblioteka</span>
+    <NavLink href="/" Match="NavLinkMatch.All"><MudIcon Icon="@Icons.Material.Filled.Dashboard" />Przegląd</NavLink>
+    <NavLink href="/documents"><MudIcon Icon="@Icons.Material.Filled.Description" />Dokumenty</NavLink>
+    <NavLink href="/embeddings"><MudIcon Icon="@Icons.Material.Filled.DataArray" />Wektory</NavLink>
+    <NavLink href="/evaluation"><MudIcon Icon="@Icons.Material.Filled.Assessment" />Ocena wyszukiwania</NavLink>
+    <span>Praca z treścią</span>
+    <NavLink href="/chat"><MudIcon Icon="@Icons.Material.Filled.Chat" />Czat</NavLink>
+    <NavLink href="/bots"><MudIcon Icon="@Icons.Material.Filled.SmartToy" />Asystenci</NavLink>
+    <NavLink href="/graph"><MudIcon Icon="@Icons.Material.Filled.AccountTree" />Graf wiedzy</NavLink>
+    <NavLink href="/testing"><MudIcon Icon="@Icons.Material.Filled.Science" />Testy</NavLink>
+    <span>Administracja</span>
+    <NavLink href="/tenants"><MudIcon Icon="@Icons.Material.Filled.Group" />Organizacje</NavLink>
+    <NavLink href="/diagnostics"><MudIcon Icon="@Icons.Material.Filled.Tune" />Diagnostyka</NavLink>
+    <NavLink href="/settings"><MudIcon Icon="@Icons.Material.Filled.Settings" />Ustawienia</NavLink>
+</nav>

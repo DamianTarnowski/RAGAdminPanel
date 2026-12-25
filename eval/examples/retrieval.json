@@ -1,0 +1,43 @@
+{
+  "protocol": "retrieval-v1",
+  "source": "labels",
+  "count": 4,
+  "hit@5": 0.75,
+  "mrr@10": 0.75,
+  "recall@10": 0.75,
+  "cases": [
+    {
+      "expected_document_ids": [
+        "f0774dec-265f-4ec8-b42f-6cae862b3f0a"
+      ],
+      "retrieved_document_ids": [
+        "f0774dec-265f-4ec8-b42f-6cae862b3f0a"
+      ]
+    },
+    {
+      "expected_document_ids": [
+        "17da7e20-ffff-4a0e-806f-1a48a8b9b330"
+      ],
+      "retrieved_document_ids": [
+        "17da7e20-ffff-4a0e-806f-1a48a8b9b330"
+      ]
+    },
+    {
+      "expected_document_ids": [
+        "276935ab-b22a-46e4-bf24-406092f1f5ca"
+      ],
+      "retrieved_document_ids": [
+        "276935ab-b22a-46e4-bf24-406092f1f5ca"
+      ]
+    },
+    {
+      "expected_document_ids": [
+        "f0774dec-265f-4ec8-b42f-6cae862b3f0a"
+      ],
+      "retrieved_document_ids": [
+        "17da7e20-ffff-4a0e-806f-1a48a8b9b330"
+      ]
+    }
+  ],
+  "withVectorCandidates": null
+}

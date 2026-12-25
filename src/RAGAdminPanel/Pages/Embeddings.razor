@@ -5,13 +5,14 @@
 @inject IEmbeddingService EmbeddingService
 @inject ISemanticSearchService SemanticSearch
 @inject IDbContextFactory<RAGDbContext> DbFactory
+@inject ITenantProvider Tenant
 @inject IJSRuntime JS
 @inject ISnackbar Snackbar
 
 <PageTitle>Embeddingi</PageTitle>
 
 <MudText Typo="Typo.h3" GutterBottom="true">
-    <MudIcon Icon="Icons.Material.Filled.DataArray" /> Zarządzanie Embeddingami
+    <MudIcon Icon="@Icons.Material.Filled.DataArray" /> Zarządzanie Embeddingami
 </MudText>
 <MudText Typo="Typo.subtitle1" Class="mb-4">
     Przeglądanie, wyszukiwanie i analiza wektorów embeddingów
@@ -21,7 +22,7 @@
     <MudItem xs="12" md="4">
         <MudPaper Class="pa-4" Elevation="4">
             <MudText Typo="Typo.h6" GutterBottom="true">
-                <MudIcon Icon="Icons.Material.Filled.Search" /> Semantic Search
+                <MudIcon Icon="@Icons.Material.Filled.Search" /> Semantic Search
             </MudText>
             
             <MudTextField @bind-Value="_searchQuery"
@@ -52,7 +53,7 @@
             
             <MudButton Variant="Variant.Filled" 
                       Color="Color.Primary" 
-                      StartIcon="Icons.Material.Filled.Search"
+                      StartIcon="@Icons.Material.Filled.Search"
                       OnClick="SearchEmbeddings"
                       FullWidth="true">
                 @if (_isSearching)
@@ -69,7 +70,7 @@
         
         <MudPaper Class="pa-4 mt-4" Elevation="4">
             <MudText Typo="Typo.h6" GutterBottom="true">
-                <MudIcon Icon="Icons.Material.Filled.Analytics" /> Statystyki
+                <MudIcon Icon="@Icons.Material.Filled.Analytics" /> Statystyki
             </MudText>
             
             <MudStack>
@@ -100,7 +101,7 @@
     <MudItem xs="12" md="8">
         <MudPaper Class="pa-4" Elevation="4">
             <MudText Typo="Typo.h6" GutterBottom="true">
-                <MudIcon Icon="Icons.Material.Filled.List" /> Wyniki wyszukiwania
+                <MudIcon Icon="@Icons.Material.Filled.List" /> Wyniki wyszukiwania
             </MudText>
             
             @if (!_searchResults.Any() && !_hasSearched)
@@ -160,7 +161,7 @@
 
 <MudPaper Class="pa-4 mt-4" Elevation="4">
     <MudText Typo="Typo.h6" GutterBottom="true">
-        <MudIcon Icon="Icons.Material.Filled.TableChart" /> Przeglądanie embeddingów
+        <MudIcon Icon="@Icons.Material.Filled.TableChart" /> Przeglądanie embeddingów
     </MudText>
     
     <MudDataGrid T="EmbeddingInfo" 
@@ -184,11 +185,11 @@
             <TemplateColumn>
                 <CellTemplate>
                     <MudStack Row>
-                        <MudIconButton Icon="Icons.Material.Filled.Visibility" 
+                        <MudIconButton Icon="@Icons.Material.Filled.Visibility"
                                       Size="Size.Small" 
                                       Color="Color.Primary"
                                       OnClick="() => ViewEmbedding(context.Item)" />
-                        <MudIconButton Icon="Icons.Material.Filled.ContentCopy" 
+                        <MudIconButton Icon="@Icons.Material.Filled.ContentCopy"
                                       Size="Size.Small" 
                                       Color="Color.Secondary"
                                       OnClick="() => CopyEmbedding(context.Item)" />
@@ -218,7 +219,7 @@
     {
         try
         {
-            await using var db = await DbFactory.CreateDbContextAsync();
+            await using var db = await DbFactory.CreateTenantDbContextAsync(Tenant);
             var canConnect = await db.Database.CanConnectAsync();
             if (!canConnect)
             {
@@ -245,7 +246,6 @@
         
         _isSearching = true;
         _lastSearchQuery = _searchQuery;
-        StateHasChanged();
         
         try
         {
@@ -259,6 +259,7 @@
             {
                 SimilarityThreshold = _similarityThreshold,
                 MaxResults = _maxResults,
+                RewriteQuery = false,
                 UseReranking = true,
                 RerankingStrategy = RerankingStrategy.Semantic
             };
@@ -293,7 +294,6 @@
         finally
         {
             _isSearching = false;
-            StateHasChanged();
         }
     }
 
@@ -301,11 +301,19 @@
     {
         try
         {
-            // Pobierz ostatnie 200 embeddingów (bez kolumny wektora)
-            var sql = "SELECT e.id AS \"Id\", d.title AS \"DocumentTitle\", e.chunk_index AS \"ChunkIndex\", e.content AS \"Content\", e.embedding_model AS \"EmbeddingModel\", e.created_at AS \"CreatedAt\" FROM document_embeddings e JOIN documents d ON d.id = e.document_id ORDER BY e.created_at DESC LIMIT 200";
-
-            await using var db2 = await DbFactory.CreateDbContextAsync();
-            var rows = await db2.Database.SqlQueryRaw<EmbeddingInfo>(sql).ToListAsync();
+            await using var db = await DbFactory.CreateTenantDbContextAsync(Tenant);
+            var rows = await db.DocumentEmbeddings.AsNoTracking()
+                .Where(row => row.Embedding != null)
+                .OrderByDescending(row => row.CreatedAt).ThenBy(row => row.Id).Take(200)
+                .Select(row => new EmbeddingInfo
+                {
+                    Id = row.Id,
+                    DocumentTitle = row.Document!.Title,
+                    ChunkIndex = row.ChunkIndex,
+                    Content = row.Content,
+                    EmbeddingModel = row.EmbeddingModel,
+                    CreatedAt = row.CreatedAt
+                }).ToListAsync();
             _allEmbeddings = rows;
         }
         catch (Exception ex)
@@ -320,8 +328,8 @@
         {
             try
             {
-                await using var db3 = await DbFactory.CreateDbContextAsync();
-                _totalEmbeddings = await db3.Database.SqlQueryRaw<int>("SELECT COUNT(*) AS \"Value\" FROM document_embeddings").FirstOrDefaultAsync();
+                await using var db3 = await DbFactory.CreateTenantDbContextAsync(Tenant);
+                _totalEmbeddings = await db3.DocumentEmbeddings.CountAsync(row => row.Embedding != null);
             }
             catch
             {

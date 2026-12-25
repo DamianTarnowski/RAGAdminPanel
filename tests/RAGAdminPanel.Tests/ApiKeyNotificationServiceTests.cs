@@ -47,7 +47,7 @@ public class ApiKeyNotificationServiceTests
             "ApiKeyNotification",
             It.Is<object?[]>(args =>
                 args != null && args.Length == 1 &&
-                args[0] != null && args[0].GetType() == typeof(ApiKeyNotification) &&
+                args[0] is ApiKeyNotification &&
                 ((ApiKeyNotification)args[0]!).ProviderName == "openai"),
             It.IsAny<CancellationToken>()), Times.Once);
     }

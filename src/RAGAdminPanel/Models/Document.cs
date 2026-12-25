@@ -112,7 +112,7 @@ public class DocumentProcessingResult
 /// <summary>
 /// Opcje przetwarzania dokumentu
 /// </summary>
-public class DocumentProcessingOptions
+public record DocumentProcessingOptions
 {
     /// <summary>
     /// Maksymalny rozmiar chunka w znakach
@@ -140,7 +140,7 @@ public class DocumentProcessingOptions
     public bool PreserveStructure { get; set; } = true;
     
     /// <summary>
-    /// Minimalna długość chunka (krótsze będą odrzucone)
+    /// Preferowana minimalna długość fragmentu przy szukaniu granic. Krótkie zakończenie pozostaje w źródle.
     /// </summary>
     public int MinChunkSize { get; set; } = 50;
 

@@ -9,7 +9,7 @@
 <PageTitle>Graf wiedzy</PageTitle>
 
 <MudText Typo="Typo.h3" GutterBottom="true">
-    <MudIcon Icon="Icons.Material.Filled.AccountTree" /> Graf Wiedzy
+    <MudIcon Icon="@Icons.Material.Filled.AccountTree" /> Graf Wiedzy
 </MudText>
 <MudText Typo="Typo.subtitle1" Class="mb-4">
     Wizualizacja i zarządzanie grafem wiedzy w bazie Neo4j
@@ -20,7 +20,7 @@
         <MudItem xs="12" md="4">
             <MudPaper Class="pa-4" Elevation="4">
                 <MudText Typo="Typo.h6" GutterBottom="true">
-                    <MudIcon Icon="Icons.Material.Filled.Search" /> Eksploracja Grafu
+                    <MudIcon Icon="@Icons.Material.Filled.Search" /> Eksploracja Grafu
                 </MudText>
                 
                 <MudTextField @bind-Value="_cypherQuery"
@@ -35,7 +35,7 @@
                 
                 <MudButton Variant="Variant.Filled" 
                           Color="Color.Primary" 
-                          StartIcon="Icons.Material.Filled.PlayArrow"
+                          StartIcon="@Icons.Material.Filled.PlayArrow"
                           OnClick="ExecuteCypherQuery"
                           FullWidth="true">
                     @if (_isExecutingQuery)
@@ -60,7 +60,7 @@
 {
     <MudPaper Class="pa-4 mt-4" Elevation="4">
         <MudText Typo="Typo.h6" GutterBottom="true">
-            <MudIcon Icon="Icons.Material.Filled.TableChart" /> Wyniki zapytania
+            <MudIcon Icon="@Icons.Material.Filled.TableChart" /> Wyniki zapytania
         </MudText>
         
         <MudDataGrid T="GraphNode" Items="@_queryResults" Filterable="true" SortMode="@SortMode.Multiple">
@@ -82,11 +82,11 @@
                 <TemplateColumn>
                     <CellTemplate>
                         <MudStack Row>
-                            <MudIconButton Icon="Icons.Material.Filled.Visibility" 
+                            <MudIconButton Icon="@Icons.Material.Filled.Visibility"
                                           Size="Size.Small" 
                                           Color="Color.Primary"
                                           OnClick="() => ViewNodeDetails(context.Item)" />
-                            <MudIconButton Icon="Icons.Material.Filled.Edit" 
+                            <MudIconButton Icon="@Icons.Material.Filled.Edit"
                                           Size="Size.Small" 
                                           Color="Color.Secondary"
                                           OnClick="() => EditNode(context.Item)" />
@@ -100,7 +100,7 @@
 
 <MudPaper Class="pa-4 mt-4" Elevation="4">
     <MudText Typo="Typo.h6" GutterBottom="true">
-        <MudIcon Icon="Icons.Material.Filled.Add" /> Zarządzanie Grafem
+        <MudIcon Icon="@Icons.Material.Filled.Add" /> Zarządzanie Grafem
     </MudText>
     
     <MudGrid>
@@ -146,7 +146,7 @@
                         
                         <MudButton Variant="Variant.Filled" 
                                   Color="Color.Success" 
-                                  StartIcon="Icons.Material.Filled.Add"
+                                  StartIcon="@Icons.Material.Filled.Add"
                                   OnClick="AddNode">
                             Dodaj węzeł
                         </MudButton>
@@ -189,7 +189,7 @@
                         
                         <MudButton Variant="Variant.Filled" 
                                   Color="Color.Info" 
-                                  StartIcon="Icons.Material.Filled.Link"
+                                  StartIcon="@Icons.Material.Filled.Link"
                                   OnClick="AddRelationship">
                             Dodaj relację
                         </MudButton>
@@ -250,7 +250,6 @@
         }
 
         _isExecutingQuery = true;
-        StateHasChanged();
         try
         {
             var ok = await GraphService.TestConnectionAsync();
@@ -286,7 +285,6 @@
         finally
         {
             _isExecutingQuery = false;
-            StateHasChanged();
         }
     }
 

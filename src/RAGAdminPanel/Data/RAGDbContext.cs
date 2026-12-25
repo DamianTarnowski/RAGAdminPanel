@@ -235,6 +235,8 @@ public class RAGDbContext : DbContext
         });
 
         // Globalny filtr tenantowy – korzysta z właściwości kontekstu (ustawianej po utworzeniu)
+        modelBuilder.Entity<BotEntity>().HasQueryFilter(b => b.TenantId == TenantId);
+        modelBuilder.Entity<BotDocumentEntity>().HasQueryFilter(b => b.TenantId == TenantId);
         modelBuilder.Entity<DocumentEntity>().HasQueryFilter(d => d.TenantId == TenantId);
         modelBuilder.Entity<DocumentEmbeddingEntity>().HasQueryFilter(e => e.TenantId == TenantId);
         modelBuilder.Entity<UiSettingsEntity>().HasQueryFilter(s => s.TenantId == TenantId);
@@ -260,49 +262,72 @@ public class RAGDbContext : DbContext
     /// <param name="limit">Maksymalna liczba wyników</param>
     /// <param name="embeddingModel">Model embeddingu do filtrowania</param>
     /// <returns>Lista embeddingów z podobieństwem</returns>
-    public async Task<List<SimilaritySearchResult>> SearchSimilarAsync(
-        float[] embedding, 
-        double threshold = 0.7, 
-        int limit = 10, 
-        string? embeddingModel = null)
+    public Task<List<SimilaritySearchResult>> SearchSimilarAsync(
+        float[] embedding, double threshold = 0.7, int limit = 10, string? embeddingModel = null) =>
+        SearchSimilarAsync(IndexedVector.Prepare(embedding) ?? [], new Services.SearchOptions
+        {
+            SimilarityThreshold = threshold, MaxResults = limit, EmbeddingModel = embeddingModel
+        }, default);
+
+    internal async Task<List<SimilaritySearchResult>> SearchSimilarAsync(
+        float[] embedding, Services.SearchOptions options, CancellationToken ct)
     {
-        var embeddingVector = new Pgvector.Vector(embedding);
-        
-        var query = @"
-            SELECT 
-                e.id AS ""Id"",
-                e.document_id AS ""DocumentId"",
-                e.chunk_index AS ""ChunkIndex"",
-                e.content AS ""Content"",
-                e.embedding_model AS ""EmbeddingModel"",
-                d.title AS ""DocumentTitle"",
-                d.created_at AS ""CreatedAt"",
-                d.file_type AS ""DocumentType"",
-                1 - (e.embedding <=> @embedding) AS ""SimilarityScore""
+        ct.ThrowIfCancellationRequested();
+        if (options.MaxResults <= 0 || !double.IsFinite(options.SimilarityThreshold) || embedding.Length == 0) return [];
+
+        var query = """
+            SELECT e.id AS "Id", e.document_id AS "DocumentId",
+                   e.chunk_index AS "ChunkIndex", e.content AS "Content",
+                   e.source_start AS "StartPosition", e.source_end AS "EndPosition",
+                   e.embedding_model AS "EmbeddingModel", d.title AS "DocumentTitle",
+                   d.created_at AS "CreatedAt", coalesce(d.file_type, '') AS "DocumentType",
+                   1 - (e.embedding <=> @embedding) AS "SimilarityScore"
             FROM document_embeddings e
-            INNER JOIN documents d ON e.document_id = d.id
-            WHERE 1 - (e.embedding <=> @embedding) >= @threshold AND e.tenant_id = @tenant";
-
-        var parameters = new List<object>
+            JOIN documents d ON e.document_id = d.id AND d.tenant_id = e.tenant_id
+            WHERE e.embedding IS NOT NULL AND (e.embedding <=> @embedding) <= (1.0 - @threshold)
+            """;
+        List<object> parameters =
+        [
+            new Npgsql.NpgsqlParameter("embedding", new Pgvector.Vector(embedding)),
+            new Npgsql.NpgsqlParameter("threshold", options.SimilarityThreshold)
+        ];
+        query += " AND " + DocumentScope.Where(TenantId, options, parameters);
+        if (!string.IsNullOrWhiteSpace(options.EmbeddingModel))
         {
-            new Npgsql.NpgsqlParameter("@embedding", embeddingVector),
-            new Npgsql.NpgsqlParameter("@threshold", threshold),
-            new Npgsql.NpgsqlParameter("@tenant", TenantId)
-        };
-
-        if (!string.IsNullOrEmpty(embeddingModel))
-        {
-            query += " AND e.embedding_model = @embeddingModel";
-            parameters.Add(new Npgsql.NpgsqlParameter("@embeddingModel", embeddingModel));
+            query += " AND e.embedding_model = @model";
+            parameters.Add(new Npgsql.NpgsqlParameter("model", options.EmbeddingModel));
         }
 
-        query += " ORDER BY e.embedding <=> @embedding LIMIT @limit";
-        parameters.Add(new Npgsql.NpgsqlParameter("@limit", limit));
+        // Ordinary search returns passages. Hybrid voting needs distinct
+        // documents, so take a bounded candidate window first. Fall back to
+        // an exact per-document ranking if one long document fills the window.
+        const string order = " ORDER BY e.embedding <=> @embedding, e.document_id, e.chunk_index, e.id";
+        int limit = options.MaxResults;
+        int window = options.OnePassagePerDocument
+            ? (int)Math.Min(int.MaxValue, (long)limit + Math.Min(2L * limit, 256)) : limit;
+        // Only fixed SQL clauses are composed here. User values and both
+        // limits stay in separate Npgsql parameters for each execution.
+        var nearestStatement = query + order + " LIMIT @limit";
+        var nearest = await Database.SqlQueryRaw<SimilaritySearchResult>(nearestStatement,
+            [.. parameters, new Npgsql.NpgsqlParameter("limit", window)]).ToListAsync(ct);
+        if (!options.OnePassagePerDocument) return nearest;
 
-        var results = await Database.SqlQueryRaw<SimilaritySearchResult>(query, parameters.ToArray())
-                                   .ToListAsync();
+        var distinct = nearest.DistinctBy(hit => hit.DocumentId).Take(limit).ToList();
+        if (distinct.Count == limit || nearest.Count < window) return distinct;
 
-        return results;
+        var perDocument = """
+            SELECT * FROM (
+                SELECT DISTINCT ON ("DocumentId") *
+                FROM (
+            """ + query + """
+                ) AS matches
+                ORDER BY "DocumentId", "SimilarityScore" DESC, "ChunkIndex", "Id"
+            ) AS best
+            ORDER BY "SimilarityScore" DESC, "DocumentId"
+            LIMIT @limit
+            """;
+        return await Database.SqlQueryRaw<SimilaritySearchResult>(perDocument,
+            [.. parameters, new Npgsql.NpgsqlParameter("limit", limit)]).ToListAsync(ct);
     }
 
     /// <summary>
@@ -355,8 +380,10 @@ public class RAGDbContext : DbContext
 /// <summary>
 /// Wynik wyszukiwania podobieństwa
 /// </summary>
-    public class SimilaritySearchResult
+public class SimilaritySearchResult
 {
+    public int? StartPosition { get; set; }
+    public int? EndPosition { get; set; }
     public Guid Id { get; set; }
     public Guid DocumentId { get; set; }
     public int ChunkIndex { get; set; }

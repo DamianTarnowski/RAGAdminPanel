@@ -1,0 +1,299 @@
+@page "/"
+@using RAGAdminPanel.Fragments
+@implements IAsyncDisposable
+@inject IVectorStoreService Store
+@inject ITenantProvider Tenant
+@inject IServiceScopeFactory Scopes
+@inject IEvaluationService Evaluation
+@inject IJSRuntime JS
+
+<PageTitle>Biblioteka wiedzy · RAG Admin Panel</PageTitle>
+
+<div class="ra-heading">
+    <div>
+        <p class="ra-kicker">Przegląd</p>
+        <h1>Biblioteka wiedzy</h1>
+        <p>Przeszukuj dokumenty i sprawdzaj źródła odpowiedzi.</p>
+    </div>
+    <div class="ra-actions">
+        <a class="ra-btn" href="/documents">Dodaj pliki</a>
+        <button class="ra-btn primary" disabled="@busy" @onclick="Compose">Dodaj notatkę</button>
+    </div>
+</div>
+
+@if (error is not null)
+{
+    <div class="ra-notice error" role="alert">
+        @error <button class="ra-inline" @onclick="RefreshAsync" disabled="@busy">Spróbuj ponownie</button>
+    </div>
+}
+@if (editing)
+{
+    <section class="ra-card" aria-labelledby="create-title">
+        <div class="ra-line">
+            <h2 id="create-title">Nowa notatka</h2>
+            <button type="button" class="ra-inline" @onclick="Example" disabled="@busy">Wstaw przykład</button>
+        </div>
+        <form @onsubmit="SaveAsync" @onsubmit:preventDefault>
+            <label for="draft-title">Tytuł</label>
+            <input @ref="titleField" id="draft-title" type="text" required @bind="title" maxlength="500" disabled="@busy" />
+            <label for="draft-text">Treść</label>
+            <textarea id="draft-text" required @bind="text" rows="5" maxlength="60000" disabled="@busy"></textarea>
+            <label class="ra-check">
+                <input type="checkbox" @bind="vectors" disabled="@busy" />
+                Utwórz również wektory lokalne na serwerze (BGE Micro v2).
+            </label>
+            <div class="ra-actions">
+                <button type="submit" class="ra-btn primary" disabled="@busy">@(busy ? "Zapisywanie…" : "Zapisz w bibliotece")</button>
+                <button type="button" class="ra-btn" disabled="@busy" @onclick="() => editing = false">Anuluj</button>
+            </div>
+        </form>
+    </section>
+}
+
+<dl class="ra-summary" aria-label="Stan zbioru">
+    <div>
+        <dt>Dokumenty</dt>
+        <dd>@Count(stats?.TotalDocuments)</dd>
+        <dd class="ra-caption"><a href="/documents">Zarządzaj plikami</a></dd>
+    </div>
+    <div>
+        <dt>Fragmenty</dt>
+        <dd>@Count(stats?.TotalEmbeddings)</dd>
+        <dd class="ra-caption"><span>@Count(stats?.IndexedVectors) z wektorem</span></dd>
+    </div>
+    <div>
+        <dt>Ostatni pomiar · Hit@@5</dt>
+        <dd>@(last is null ? "—" : (last.HitRate * 100).ToString("0.#", Polish) + "%")</dd>
+        <dd class="ra-caption"><a href="/evaluation">@(last is null ? "Sprawdź wyszukiwanie" : "Otwórz wyniki")</a></dd>
+    </div>
+</dl>
+
+<section class="ra-card library" aria-labelledby="library-title">
+    <div class="ra-line">
+        <h2 id="library-title">@(string.IsNullOrEmpty(applied) ? "Ostatnio dodane" : "Wyniki wyszukiwania")</h2>
+        <form class="ra-search" role="search" @onsubmit="SearchAsync" @onsubmit:preventDefault>
+            <input type="search" @bind="query" @bind:event="oninput" placeholder="Szukaj w zbiorze"
+                   aria-label="Szukaj w tytule i treści" readonly="@busy" maxlength="300" />
+            <button type="submit" class="ra-btn" disabled="@busy">Szukaj</button>
+            @if (applied.Length > 0)
+            {
+                <button class="ra-inline" type="button" @onclick="ClearAsync" disabled="@busy">Wyczyść</button>
+            }
+        </form>
+    </div>
+    <p role="status">@message</p>
+    @if (stats is not null && documents.Count == 0 && !busy)
+    {
+        <div class="ra-empty">
+            <img src="river.svg" alt="" width="260" height="100" />
+            @if (applied.Length > 0)
+            {
+                <h3>Brak dopasowań</h3>
+                <p>Wpisz krótsze hasło lub wyczyść wyszukiwanie.</p>
+            }
+            else
+            {
+                <h3>Pierwszy dokument</h3>
+                <p>Dodaj notatkę z własnym tekstem albo skorzystaj z przykładu. Treść trafi do wybranej organizacji.</p>
+                <button type="button" class="ra-btn" @onclick="Example">Wypróbuj przykład</button>
+            }
+        </div>
+    }
+    else if (documents.Count > 0)
+    {
+        <div class="ra-library">
+            <ul aria-label="Dokumenty">
+                @foreach (var entry in documents)
+                {
+                    <li @key="entry.Id">
+                        <button class="ra-document" aria-pressed="@(entry.Id == current?.Id ? "true" : "false")"
+                                @onclick="() => Select(entry)">
+                            <strong>@entry.Title</strong>
+                            <span>@entry.FileType · @entry.CreatedAt.ToString("yyyy-MM-dd")</span>
+                        </button>
+                    </li>
+                }
+            </ul>
+            @if (current is { } item)
+            {
+                <article class="ra-reading">
+                    <div class="ra-line">
+                        <h3>@item.Title</h3>
+                        <button type="button" class="ra-inline" @onclick="CopyIdAsync">Kopiuj ID</button>
+                    </div>
+                    <p class="ra-note">Tekst źródłowy · zakres @excerpt.Start–@excerpt.End</p>
+                    <p class="ra-snippet">@item.Content[excerpt.Range]</p>
+                    <code class="document-id">@item.Id</code>
+                </article>
+            }
+        </div>
+    }
+</section>
+
+@code {
+    private static readonly System.Globalization.CultureInfo Polish = System.Globalization.CultureInfo.GetCultureInfo("pl-PL");
+    private readonly CancellationTokenSource lifetime = new();
+    private VectorStoreStatistics? stats;
+    private RetrievalReport? last;
+    private List<Document> documents = [];
+    private Document? current;
+    private SourceExcerpt excerpt;
+    private string? error, message;
+    private string query = "", applied = "", title = "", text = "";
+    private bool editing, vectors, busy, focusTitle;
+    private ElementReference titleField;
+
+    private static string Count(long? value) => value?.ToString("N0", Polish) ?? "—";
+
+    protected override Task OnInitializedAsync() => RefreshAsync();
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!focusTitle || !editing) return;
+        focusTitle = false;
+        try { await titleField.FocusAsync(); }
+        catch (JSDisconnectedException) { }
+    }
+
+    private void Compose()
+    {
+        title = text = "";
+        focusTitle = editing = true;
+        vectors = false;
+        message = null;
+    }
+
+    private void Example()
+    {
+        focusTitle = editing = true;
+        title = "Dziennik stacji nad rzeką";
+        text = "Pierwszy odczyt wykonano o świcie. Deszczomierz wskazał siedem milimetrów.\n\n" +
+            "Przed południem obserwator przeniósł lunetę na drugi brzeg. W notatniku zapisał dwa przeloty zimorodka.";
+        vectors = false;
+    }
+
+    private async Task RefreshAsync()
+    {
+        if (busy || lifetime.IsCancellationRequested) return;
+        busy = true;
+        var ct = lifetime.Token;
+        try
+        {
+            error = null;
+            stats = await Store.GetStatisticsAsync(ct);
+            ct.ThrowIfCancellationRequested();
+            var results = await Evaluation.GetRecentEvaluationsAsync(5, ct);
+            last = results.Where(run => run.Status == "Success").Select(run => RetrievalReport.Read(run.MetricsJson))
+                .FirstOrDefault(report => report is not null);
+            await ReadAsync(ct);
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            error = "Nie udało się odczytać biblioteki. Sprawdź połączenie z PostgreSQL i wersję schematu.";
+        }
+        finally { busy = false; }
+    }
+
+    private async Task ReadAsync(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var search = query.Trim();
+        documents = search.Length == 0
+            ? await Store.GetDocumentsAsync(0, 10, ct)
+            : await Store.SearchDocumentsAsync(search, 10, ct);
+        applied = search;
+        current = null;
+        if (documents.Count > 0) Select(documents[0]);
+    }
+
+    private void Select(Document item)
+    {
+        current = item;
+        excerpt = SourceExcerpt.Around(item.Content, applied, 620);
+        message = null;
+    }
+
+    private Task ClearAsync()
+    {
+        query = "";
+        return SearchAsync();
+    }
+
+    private async Task SearchAsync()
+    {
+        if (busy || lifetime.IsCancellationRequested) return;
+        busy = true;
+        try
+        {
+            error = message = null;
+            await ReadAsync(lifetime.Token);
+            message = $"Wyświetlone dokumenty · {documents.Count}";
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { error = "Nie udało się wyszukać dokumentów."; }
+        finally { busy = false; }
+    }
+
+    private async Task SaveAsync()
+    {
+        if (busy || !editing || lifetime.IsCancellationRequested) return;
+        if (string.IsNullOrWhiteSpace(title) || string.IsNullOrWhiteSpace(text))
+        {
+            error = "Podaj tytuł i treść notatki.";
+            return;
+        }
+        busy = true;
+        try
+        {
+            var ct = lifetime.Token;
+            var organization = Tenant.TenantId;
+            await using var lease = Scopes.ForOrganization(organization);
+            var processor = lease.ServiceProvider.GetRequiredService<IDocumentProcessorService>();
+            var store = lease.ServiceProvider.GetRequiredService<IVectorStoreService>();
+            var result = await processor.ProcessTextAsync(text, title.Trim(), new()
+            {
+                GenerateEmbeddings = vectors,
+                EmbeddingProviderOverride = vectors ? "Local" : null
+            }, ct);
+            if (!result.Success || result.Document is null)
+            {
+                error = "Nie udało się przetworzyć tekstu. Sprawdź ustawienia indeksu.";
+                return;
+            }
+            ct.ThrowIfCancellationRequested();
+            if (organization != Tenant.TenantId) return;
+            await store.StoreBatchDocumentsAsync([result.Document], ct);
+            if (ct.IsCancellationRequested) return;
+            query = title = text = "";
+            editing = false;
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { return; }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            error = "Nie potwierdzono zapisu. Sprawdź listę dokumentów przed ponowieniem.";
+            return;
+        }
+        finally { busy = false; }
+        await RefreshAsync();
+        message = "Zapisano notatkę.";
+    }
+
+    private async Task CopyIdAsync()
+    {
+        if (current is null) return;
+        try
+        {
+            await JS.InvokeVoidAsync("ragPanel.copy", current.Id.ToString());
+            message = "Skopiowano identyfikator dokumentu.";
+        }
+        catch (JSException) { message = "Zaznacz identyfikator pod tekstem i skopiuj go ręcznie."; }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await lifetime.CancelAsync();
+        lifetime.Dispose();
+    }
+}

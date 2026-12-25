@@ -1,79 +1,40 @@
-using System;
-using System.Collections.Generic;
-using System.Threading;
-using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using RAGAdminPanel.Data;
-using RAGAdminPanel.Models;
 using RAGAdminPanel.Services;
 using Xunit;
 
 namespace RAGAdminPanel.Tests;
 
-public class SemanticSearchServiceBotScopeTests
+public sealed class SemanticSearchServiceBotScopeTests
 {
     [Fact]
     public async Task SearchByEmbeddingAsync_Uses_BotScoped_VectorStore_With_EfOverride()
     {
-        // Arrange
         var dbOptions = new DbContextOptionsBuilder<RAGDbContext>()
-            .UseInMemoryDatabase(Guid.NewGuid().ToString())
-            .Options;
-        await using var db = new RAGDbContext(dbOptions);
-        var factory = new TestDbFactory(dbOptions);
+            .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;
+        var vector = new Mock<IVectorStoreService>(MockBehavior.Strict);
+        using var encoder = new LocalTextEncoder();
+        var embedding = new LocalEmbeddingService(encoder, NullLogger<LocalEmbeddingService>.Instance);
+        var input = await embedding.GenerateEmbeddingAsync("Pomiar w dolinie");
+        Assert.NotNull(input);
 
-        var vector = new Mock<IVectorStoreService>();
-
-        // Setup both overloads; verify that bot-scoped overload with ef override is called
-        vector
-            .Setup(v => v.SearchSimilarForBotAsync(
-                It.IsAny<Guid>(), It.IsAny<float[]>(), It.IsAny<double>(), It.IsAny<int>(), It.IsAny<string?>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new List<SimilaritySearchResult>
-            {
-                new() { Id = Guid.NewGuid(), DocumentId = Guid.NewGuid(), ChunkIndex = 0, Content = "ctx", DocumentTitle = "Doc", SimilarityScore = 0.9, EmbeddingModel = "m", DocumentType = "pdf", CreatedAt = DateTime.UtcNow }
-            });
-
-        var embedding = Mock.Of<IEmbeddingService>();
-        var logger = Mock.Of<Microsoft.Extensions.Logging.ILogger<SemanticSearchService>>();
-        var llm = Mock.Of<ILLMService>();
-
-        var service = new SemanticSearchService(
-            vectorStore: vector.Object,
-            embeddingService: embedding,
-            dbContextFactory: factory,
-            logger: logger,
-            llmService: llm);
-
-        var options = new SearchOptions
-        {
-            BotId = Guid.NewGuid(),
-            SimilarityThreshold = 0.7,
-            MaxResults = 10,
-            EmbeddingModel = null,
-            IncludeContext = false
-        };
+        var options = new SearchOptions { BotId = Guid.NewGuid(), IncludeContext = false };
         options.MetadataFilters["ef_search_override"] = 321;
+        var expectedBot = options.BotId;
+        // Only the persistence boundary is observed here. PostgresIndexTests
+        // covers the actual SQL, including the corresponding lexical filter.
+        vector.Setup(v => v.SearchByOptionsAsync(It.IsAny<float[]>(),
+                It.Is<SearchOptions>(o => o.BotId == expectedBot), 321, It.IsAny<CancellationToken>()))
+            .ReturnsAsync([]);
 
-        // Act
-        var result = await service.SearchByEmbeddingAsync(new float[] { 0.1f, 0.2f, 0.3f }, options, CancellationToken.None);
-
-        // Assert
-        vector.Verify(v => v.SearchSimilarForBotAsync(
-            options.BotId!.Value,
-            It.IsAny<float[]>(),
-            options.SimilarityThreshold,
-            options.MaxResults,
-            options.EmbeddingModel,
-            321,
-            It.IsAny<CancellationToken>()), Times.Once);
-
-        // Ensure non-bot overload was NOT used
-        vector.Verify(v => v.SearchSimilarAsync(
-            It.IsAny<float[]>(), It.IsAny<double>(), It.IsAny<int>(), It.IsAny<string?>(), It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Never);
-
-        Assert.True(result.Results.Count > 0);
+        var service = new SemanticSearchService(vector.Object, embedding,
+            new TestDbFactory(dbOptions), NullLogger<SemanticSearchService>.Instance, llmService: null);
+        var result = await service.SearchByEmbeddingAsync(input.Value.ToArray(), options);
+        Assert.Empty(result.Results);
+        vector.Verify(v => v.SearchByOptionsAsync(It.Is<float[]>(values => values.Length == 384),
+            It.Is<SearchOptions>(o => o.BotId == expectedBot), 321, It.IsAny<CancellationToken>()), Times.Once);
+        vector.VerifyNoOtherCalls();
     }
 }
-
-

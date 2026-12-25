@@ -11,12 +11,14 @@ public class SettingsService : ISettingsService
     private readonly IDbContextFactory<RAGDbContext> _dbFactory;
     private readonly ITenantProvider _tenantProvider;
     private readonly IHubContext<SettingsHub> _settingsHub;
+    private readonly PanelEvents? _panel;
 
-    public SettingsService(IDbContextFactory<RAGDbContext> dbFactory, ITenantProvider tenantProvider, IHubContext<SettingsHub> settingsHub)
+    public SettingsService(IDbContextFactory<RAGDbContext> dbFactory, ITenantProvider tenantProvider, IHubContext<SettingsHub> settingsHub, PanelEvents? panel = null)
     {
         _dbFactory = dbFactory;
         _tenantProvider = tenantProvider;
         _settingsHub = settingsHub;
+        _panel = panel;
     }
 
     public async Task<UiSettingsEntity?> GetUiSettingsAsync(string profile, CancellationToken cancellationToken = default)
@@ -37,7 +39,7 @@ public class SettingsService : ISettingsService
         {
             var entity = new UiSettingsEntity
             {
-                TenantId = _tenantProvider.TenantId,
+                TenantId = db.TenantId,
                 Profile = profile,
                 Data = json,
                 CreatedAt = DateTime.UtcNow,
@@ -52,10 +54,12 @@ public class SettingsService : ISettingsService
         }
         await db.SaveChangesAsync(cancellationToken);
 
-        // Powiadom UI (SignalR) o zmianie ustawień dla tenanta
+        if (_panel is not null) await _panel.PublishAsync(db.TenantId, new SettingsSaved());
+
+        // SignalR remains available to other clients.
         try
         {
-            await _settingsHub.Clients.Group($"ten:{_tenantProvider.TenantId}")
+            await _settingsHub.Clients.Group($"ten:{db.TenantId}")
                 .SendCoreAsync("SettingsUpdated", new object?[] { new { Profile = profile, UpdatedAt = DateTime.UtcNow } }, cancellationToken);
         }
         catch { }

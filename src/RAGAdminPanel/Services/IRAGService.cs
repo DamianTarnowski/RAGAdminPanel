@@ -240,6 +240,10 @@ public class RAGOptions
 /// </summary>
 public class DocumentIngestionOptions
 {
+    // Do not change the caller's options or call a provider when either flag is off.
+    internal DocumentProcessingOptions EffectiveProcessingOptions() =>
+        ProcessingOptions with { GenerateEmbeddings = GenerateEmbeddings && ProcessingOptions.GenerateEmbeddings };
+
     /// <summary>
     /// Opcje przetwarzania dokumentu
     /// </summary>

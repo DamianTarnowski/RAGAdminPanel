@@ -1,119 +1,293 @@
 @page "/evaluation"
-@inject RAGAdminPanel.Services.IEvaluationService Eval
-@inject ISnackbar Snackbar
+@using System.Text.Json
+@using System.Text
+@implements IAsyncDisposable
+@inject IEvaluationService Evaluator
+@inject IJSRuntime JS
 
-<MudContainer Class="mt-4">
-    <MudText Typo="Typo.h4" GutterBottom="true">📊 Ewaluacja RAG</MudText>
+<PageTitle>Ocena wyszukiwania · RAG Admin Panel</PageTitle>
 
-    <MudPaper Class="pa-4 mb-4">
-        <MudStack Row AlignItems="AlignItems.Center" Spacing="2">
-            <MudNumericField @bind-Value="_datasetSize" Label="Rozmiar zbioru" Variant="Variant.Outlined" Min="50" Max="2000" />
-            <MudTextField @bind-Value="_profile" Label="Profil" Variant="Variant.Outlined" />
-            <MudTextField @bind-Value="_botIdText" Label="BotId (opcjonalny)" Variant="Variant.Outlined" />
-            <MudSwitch T="bool" @bind-Checked="_useUiVerbose" Color="Color.Info" />
-            <MudText Typo="Typo.subtitle2">Verbose logging</MudText>
-            <MudSelect @bind-Value="_fusion" Label="Fusion" Variant="Variant.Outlined" Style="min-width:160px">
-                <MudSelectItem Value="@("Weighted")">Weighted</MudSelectItem>
-                <MudSelectItem Value="@("RRF")">RRF</MudSelectItem>
-            </MudSelect>
-            <MudNumericField @bind-Value="_semanticWeight" Label="α" Variant="Variant.Outlined" Min="0" Max="1" Increment="0.05" />
-            <MudNumericField @bind-Value="_rrfK" Label="RRF K" Variant="Variant.Outlined" Min="1" Max="200" />
-            <MudButton Color="Color.Primary" Variant="Variant.Filled" StartIcon="@Icons.Material.Filled.PlayArrow" OnClick="StartEval">Uruchom benchmark</MudButton>
-            <MudButton Color="Color.Info" Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Refresh" OnClick="Load">Odśwież</MudButton>
-        </MudStack>
-    </MudPaper>
+<div class="ra-heading">
+    <div>
+        <p class="ra-kicker">Indeks</p>
+        <h1>Ocena wyszukiwania</h1>
+        <p>Porównaj zwrócone dokumenty z listą oczekiwanych źródeł. Pomiar nie wywołuje modelu czatu.</p>
+    </div>
+    <button class="ra-btn" @onclick="LoadAsync" disabled="@busy">Odśwież</button>
+</div>
 
-    <MudTable Items="_runs" Dense="true" Hover="true">
-        <HeaderContent>
-            <MudTh>Start</MudTh>
-            <MudTh>Status</MudTh>
-            <MudTh>Dataset</MudTh>
-            <MudTh>Faithfulness</MudTh>
-            <MudTh>AnswerRel</MudTh>
-            <MudTh>Hit@5</MudTh>
-            <MudTh>MRR@10</MudTh>
-        </HeaderContent>
-        <RowTemplate>
-            <MudTd>@context.StartedAt.ToLocalTime()</MudTd>
-            <MudTd>@context.Status</MudTd>
-            <MudTd>@context.DatasetSize</MudTd>
-            <MudTd>@GetMetric(context, "faithfulness")</MudTd>
-            <MudTd>@GetMetric(context, "answer_relevancy")</MudTd>
-            <MudTd>@GetMetric(context, "hit@5")</MudTd>
-            <MudTd>@GetMetric(context, "mrr@10")</MudTd>
-        </RowTemplate>
-    </MudTable>
-</MudContainer>
+<section class="ra-card" aria-labelledby="input-title">
+    <h2 id="input-title">Nowy pomiar</h2>
+    <div class="ra-fields">
+        <label>Zbiór
+            <select id="question-source" aria-label="Zbiór" @bind="sourceMode" @bind:after="ResetInput" disabled="@busy">
+                <option value="titles">Próba po tytułach</option>
+                <option value="labels">Pytania z pliku JSONL</option>
+            </select>
+        </label>
+        @if (labels)
+        {
+            <label>Pytania i źródła
+                <InputFile accept=".jsonl" OnChange="ReadAsync" disabled="@busy" />
+            </label>
+        }
+        else
+        {
+            <label>Limit różnych tytułów
+                <input type="number" step="1" min="1" max="2000" @bind="limit" disabled="@busy" />
+            </label>
+        }
+        <label>Wyszukiwanie
+            <select @bind="strategy" disabled="@busy">
+                <option value="text">Pełny tekst</option>
+                <option value="rrf">Tekst i lokalne wektory · RRF</option>
+                <option value="weighted">Tekst i lokalne wektory · wagi</option>
+            </select>
+        </label>
+        @if (strategy == "rrf")
+        {
+            <label>Stała K
+                <input type="number" min="1" max="200" @bind="rrf" disabled="@busy" />
+            </label>
+        }
+        @if (strategy == "weighted")
+        {
+            <label>Waga semantyczna
+                <input type="number" min="0" max="1" step="0.05" @bind="weight" disabled="@busy" />
+            </label>
+        }
+        <label>Nazwa pomiaru
+            <input @bind="profile" maxlength="100" disabled="@busy" />
+        </label>
+        <label>Identyfikator asystenta
+            <input @bind="bot" placeholder="Opcjonalny" disabled="@busy" />
+        </label>
+    </div>
+    @if (labels)
+    {
+        <p class="ra-note">Każdy wiersz powinien zawierać <code>query</code> i tablicę <code>expected_document_ids</code>.
+            Plik trafia do panelu. W wyniku zapisujemy identyfikatory, bez treści pytań.</p>
+        @if (batch is not null)
+        {
+            <p class="ra-note">Wczytane pytania · @batch.Questions.Count</p>
+        }
+    }
+    else
+    {
+        <p class="ra-note">Każdy tytuł jest jednym pytaniem. Za pasujące uznajemy wszystkie dokumenty z tym tytułem. Do oceny pytań użytkowników wybierz zbiór JSONL.</p>
+    }
+    @if (strategy != "text")
+    {
+        <p class="ra-note">Wyniki tekstowe uzupełniamy lokalnymi wektorami BGE Micro v2. Wektory innych modeli pomijamy.</p>
+    }
+    <div class="ra-actions">
+        @if (busy)
+        {
+            <button class="ra-btn" disabled="@(runCancellation is null)" @onclick="CancelAsync">Przerwij pomiar</button>
+            <span role="status">@completed / @total</span>
+        }
+        else
+        {
+            <button class="ra-btn primary" disabled="@(labels && batch is null)" @onclick="RunAsync">Uruchom pomiar</button>
+        }
+    </div>
+    @if (notice is not null)
+    {
+        <p role="status" class="ra-notice">@notice</p>
+    }
+</section>
+
+<section class="ra-card" aria-labelledby="history">
+    <h2 id="history">Ostatnie pomiary</h2>
+    @if (runs.Count == 0)
+    {
+        <p>Brak zapisanych wyników dla tej organizacji.</p>
+    }
+    @foreach (var entry in runs)
+    {
+        var run = entry.Run;
+        <article class="ra-run" @key="run.Id">
+            <div class="ra-line">
+                <div>
+                    <h3>@run.Profile</h3>
+                    <p class="ra-note">@run.StartedAt.ToString("yyyy-MM-dd HH:mm") UTC · @entry.Description</p>
+                </div>
+                @if (entry.Result is { } result)
+                {
+                    <button class="ra-btn" @onclick="() => ExportAsync(result)">Pobierz wyniki JSON</button>
+                }
+            </div>
+            @if (entry.Result is { } report)
+            {
+                <dl class="ra-metrics">
+                    <div><dt>Pytania</dt><dd>@report.Count</dd></div>
+                    <div><dt>Hit@@5</dt><dd>@Percent(report.HitRate)</dd></div>
+                    <div><dt>MRR@@10</dt><dd>@Format(report.MeanReciprocalRank)</dd></div>
+                    <div><dt>Recall@@10</dt><dd>@Percent(report.Recall)</dd></div>
+                </dl>
+                @if (report.WithVectorCandidates is int vectorQueries)
+                {
+                    <p class="ra-note">Pytania z kandydatami wektorowymi · @vectorQueries / @report.Count</p>
+                }
+            }
+        </article>
+    }
+    <details class="ra-help">
+        <summary>Co oznaczają te liczby?</summary>
+        <p>Hit@@5 to udział pytań z przynajmniej jednym oczekiwanym dokumentem w pierwszej piątce.</p>
+        <p>MRR@@10 to średnia odwrotność pozycji pierwszego prawidłowego wyniku w pierwszej dziesiątce. Brak trafienia daje zero.</p>
+        <p>Recall@@10 to średnia część oczekiwanych dokumentów zwróconych w pierwszej dziesiątce dla każdego pytania.</p>
+    </details>
+</section>
 
 @code {
-    private int _datasetSize = 200;
-    private string _profile = "default";
-    private string _botIdText = string.Empty;
-    private bool _useUiVerbose = false;
-    private string _fusion = "Weighted";
-    private double _semanticWeight = 0.7;
-    private int _rrfK = 60;
-    private List<RAGAdminPanel.Data.Entities.EvaluationRunEntity> _runs = new();
+    private sealed record Entry(EvaluationRunEntity Run, RetrievalReport? Result, string Description);
+    private readonly CancellationTokenSource lifetime = new();
+    private CancellationTokenSource? runCancellation;
+    private readonly System.Globalization.CultureInfo polish = System.Globalization.CultureInfo.GetCultureInfo("pl-PL");
+    private readonly List<Entry> runs = [];
+    private string sourceMode = "titles";
+    private bool labels => sourceMode == "labels";
+    private bool busy;
+    private string strategy = "text", profile = "Pomiar indeksu", bot = "";
+    private int limit = 20, rrf = 60, completed, total;
+    private double weight = 0.7;
+    private QuestionSet? batch;
+    private string? notice;
+    private int fileVersion;
 
-    protected override async Task OnInitializedAsync()
-    {
-        await Load();
-    }
+    private string Percent(double value) => (value * 100).ToString("0.#", polish) + "%";
+    private string Format(double value) => value.ToString("0.000", polish);
 
-    private async Task Load()
-    {
-        _runs = await Eval.GetRecentEvaluationsAsync(50);
-        StateHasChanged();
-    }
+    protected override Task OnInitializedAsync() => LoadAsync();
 
-    private async Task StartEval()
+    private async Task LoadAsync()
     {
         try
         {
-            Guid? botId = null;
-            if (Guid.TryParse(_botIdText, out var parsed)) botId = parsed;
-            var ragOptions = new RAGOptions
+            var entries = await Evaluator.GetRecentEvaluationsAsync(20, lifetime.Token);
+            runs.Clear();
+            foreach (var run in entries)
             {
-                UseHybridSearch = true,
-                EnableVerboseLogging = _useUiVerbose,
-                SearchOptions = new SearchOptions
+                var report = run.Status == "Success" ? RetrievalReport.Read(run.MetricsJson) : null;
+                string description = report is not null
+                    ? (report.Source == "labels" ? "Pytania z pliku" : "Próba po tytułach") +
+                      (report.WithVectorCandidates.HasValue ? " · hybrydowe" : " · pełny tekst")
+                    : run.Status switch
+                    {
+                        "Cancelled" => "Przerwano",
+                        "Running" or "Pending" => "Pomiar bez zapisanego wyniku",
+                        "Failed" => "Nie udało się dokończyć pomiaru",
+                        "Rejected" => "Brak danych do pomiaru",
+                        _ => "Brak potwierdzenia pochodzenia wyniku"
+                    };
+                runs.Add(new(run, report, description));
+            }
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            notice = "Nie udało się odczytać historii pomiarów.";
+        }
+    }
+
+    private void ResetInput()
+    {
+        fileVersion++;
+        batch = null;
+        notice = null;
+    }
+
+    private async Task ReadAsync(InputFileChangeEventArgs selection)
+    {
+        var version = ++fileVersion;
+        batch = null;
+        notice = null;
+        if (selection.FileCount != 1 || selection.File.Size is <= 0 or > 2 * 1024 * 1024)
+        {
+            notice = "Wybierz jeden niepusty plik JSONL do 2 MiB.";
+            return;
+        }
+        try
+        {
+            await using var stream = selection.File.OpenReadStream(2 * 1024 * 1024, lifetime.Token);
+            using var reader = new StreamReader(stream, new UTF8Encoding(true, true), false);
+            var contents = await reader.ReadToEndAsync(lifetime.Token);
+            if (version != fileVersion) return;
+            var parsed = RetrievalReport.Parse(contents);
+            if (parsed is QuestionSet loaded) batch = loaded;
+            else if (parsed is InvalidQuestion problem) notice = problem.Message;
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is IOException or JSException or DecoderFallbackException)
+        {
+            if (version == fileVersion) notice = "Nie odczytano pliku JSONL. Użyj kodowania UTF-8.";
+        }
+    }
+
+    private async Task RunAsync()
+    {
+        if (busy || (labels && batch is null)) return;
+        if (!string.IsNullOrWhiteSpace(bot) && !Guid.TryParse(bot, out _))
+        {
+            notice = "Podaj prawidłowy identyfikator asystenta lub pozostaw pole puste.";
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(profile) || (!labels && limit is < 1 or > 2000) ||
+            (strategy == "rrf" && rrf is < 1 or > 200) || (strategy == "weighted" && weight is < 0 or > 1))
+        {
+            notice = "Sprawdź nazwę pomiaru i zakresy liczb.";
+            return;
+        }
+        notice = null;
+        busy = true;
+        completed = total = 0;
+        using var request = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+        runCancellation = request;
+        try
+        {
+            Guid? botId = Guid.TryParse(bot, out var value) ? value : null;
+            var config = new RAGOptions
+            {
+                UseHybridSearch = strategy != "text",
+                SearchOptions = new()
                 {
-                    EnableVerboseLogging = _useUiVerbose,
-                    FusionStrategy = _fusion == "RRF" ? FusionStrategy.RRF : FusionStrategy.Weighted,
-                    SemanticWeight = _semanticWeight,
-                    RrfK = _rrfK,
-                    BotId = botId
+                    FusionStrategy = strategy == "rrf" ? FusionStrategy.RRF : FusionStrategy.Weighted,
+                    RrfK = rrf, SemanticWeight = weight
                 }
             };
-            var run = await Eval.StartEvaluationAsync(_datasetSize, _profile, botId, ragOptions);
-            Snackbar.Add($"Uruchomiono ewaluację: {run.Id}", Severity.Success);
-            await Task.Delay(200);
-            await Load();
-        }
-        catch (Exception ex)
-        {
-            var msg = ex.Message;
-            if (msg.Contains("invalid_api_key", StringComparison.OrdinalIgnoreCase) || msg.Contains("Incorrect API key", StringComparison.OrdinalIgnoreCase))
+            var progress = new Progress<(int Completed, int Total)>(value =>
             {
-                msg += " — Ustaw poprawny API Key w Ustawieniach → Chat LLM (i/lub Analysis), a następnie spróbuj ponownie.";
-            }
-            Snackbar.Add($"Błąd uruchomienia ewaluacji: {msg}", Severity.Error);
+                if (request != runCancellation || lifetime.IsCancellationRequested) return;
+                (completed, total) = value;
+                StateHasChanged();
+            });
+            EvaluationInput input = labels ? batch! : new TitleProbe(limit);
+            var run = await Evaluator.MeasureAsync(input, profile, botId, config, progress, request.Token);
+            notice = run.Status == "Success" ? "Zapisano wynik pomiaru." : run.Notes;
+            if (!lifetime.IsCancellationRequested) await LoadAsync();
         }
+        catch (OperationCanceledException) when (request.IsCancellationRequested) { notice = "Przerwano pomiar."; }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            notice = "Nie udało się zapisać pomiaru. Sprawdź połączenie z bazą.";
+        }
+        finally { runCancellation = null; busy = false; }
     }
 
-    private string GetMetric(RAGAdminPanel.Data.Entities.EvaluationRunEntity run, string key)
+    private Task CancelAsync() => runCancellation?.CancelAsync() ?? Task.CompletedTask;
+
+    private async Task ExportAsync(RetrievalReport report)
     {
-        try
-        {
-            var doc = System.Text.Json.JsonDocument.Parse(run.MetricsJson);
-            if (doc.RootElement.TryGetProperty(key, out var v) && v.ValueKind == System.Text.Json.JsonValueKind.Number)
-            {
-                return v.GetDouble().ToString("F2");
-            }
-        }
-        catch { }
-        return "-";
+        using var data = new MemoryStream(JsonSerializer.SerializeToUtf8Bytes(report, JsonSerializerOptions.Web));
+        using var stream = new DotNetStreamReference(data, leaveOpen: true);
+        try { await JS.InvokeVoidAsync("ragPanel.download", "retrieval.json", stream); }
+        catch (JSException) { notice = "Przeglądarka zablokowała pobieranie."; }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await lifetime.CancelAsync();
+        lifetime.Dispose();
     }
 }
-
-

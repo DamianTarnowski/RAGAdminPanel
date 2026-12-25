@@ -1,5 +1,7 @@
 # 🏗️ System Architecture
 
+**Materiał archiwalny.** Ta notatka opisuje wcześniejszy etap projektu. Zobacz [aktualną dokumentację](README.md) i [zakres weryfikacji](TESTS.md).
+
 ## Overview
 System RAG oparty o .NET 9 + Semantic Kernel, PostgreSQL + pgvector oraz Neo4j.
 

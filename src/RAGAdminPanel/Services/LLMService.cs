@@ -349,7 +349,7 @@ ODPOWIEDŹ:";
             Metadata = new GenerationMetadata
             {
                 GenerationTime = stopwatch.Elapsed,
-                ModelUsed = options?.ModelOverride ?? GetModelInfo().ModelName,
+                ModelUsed = options.ModelOverride ?? GetModelInfo().ModelName,
                 UsedOptions = options,
                 TokensUsed = EstimateTokenCount((conversationContext ?? string.Empty) + (searchContext ?? string.Empty) + userQuery + generatedText)
             }
@@ -383,14 +383,13 @@ ODPOWIEDŹ:";
         // 1) Spróbuj natywnego streamingu przez Semantic Kernel (OpenAI/Azure lub custom override)
         // Nie wszystkie modele pozwalają na nadpisywanie sampling params (np. gpt-5)
         // Jeżeli model nie wspiera tych parametrów, nie ustawiamy ich wcale – backend użyje domyślnych.
-        var modelId = options?.ModelOverride?.ToLowerInvariant() ?? string.Empty;
         var executionSettings = new OpenAIPromptExecutionSettings();
         // Zawsze ustawiamy tylko te parametry, które użytkownik jawnie podał
-        if (options?.MaxTokens.HasValue == true) executionSettings.MaxTokens = options.MaxTokens.Value;
-        if (options?.Temperature.HasValue == true) executionSettings.Temperature = options.Temperature.Value;
-        if (options?.TopP.HasValue == true) executionSettings.TopP = options.TopP.Value;
-        if (options?.FrequencyPenalty.HasValue == true) executionSettings.FrequencyPenalty = options.FrequencyPenalty.Value;
-        if (options?.PresencePenalty.HasValue == true) executionSettings.PresencePenalty = options.PresencePenalty.Value;
+        if (options.MaxTokens.HasValue) executionSettings.MaxTokens = options.MaxTokens.Value;
+        if (options.Temperature.HasValue) executionSettings.Temperature = options.Temperature.Value;
+        if (options.TopP.HasValue) executionSettings.TopP = options.TopP.Value;
+        if (options.FrequencyPenalty.HasValue) executionSettings.FrequencyPenalty = options.FrequencyPenalty.Value;
+        if (options.PresencePenalty.HasValue) executionSettings.PresencePenalty = options.PresencePenalty.Value;
 
         var kernel = GetKernelForOverrides(options);
         var chat = kernel.Services.GetService<IChatCompletionService>();
@@ -1076,15 +1075,21 @@ Wynik JSON:";
 
     private List<SourceReference> PrepareSourceReferences(List<SearchResultItem> searchResults, int maxSources)
     {
-        return searchResults.Take(maxSources).Select(result => new SourceReference
+        return searchResults.Take(maxSources).Select(result =>
         {
-            SourceId = result.Id,
-            DocumentTitle = result.DocumentTitle,
-            ContentSnippet = result.Content.Length > 200 
-                ? result.Content.Substring(0, 200) + "..." 
-                : result.Content,
-            SimilarityScore = result.SimilarityScore,
-            SourceType = result.DocumentType
+            var excerpt = Fragments.SourceExcerpt.At(result.Content, 0, 200);
+            bool located = result.StartPosition >= 0 && result.EndPosition - result.StartPosition == result.Content.Length;
+            return new SourceReference
+            {
+                SourceId = result.Id,
+                DocumentId = result.DocumentId,
+                DocumentTitle = result.DocumentTitle,
+                ContentSnippet = result.Content[excerpt.Range],
+                StartPosition = located ? result.StartPosition : null,
+                EndPosition = located ? result.StartPosition + excerpt.End : null,
+                SimilarityScore = result.SimilarityScore,
+                SourceType = result.DocumentType
+            };
         }).ToList();
     }
 

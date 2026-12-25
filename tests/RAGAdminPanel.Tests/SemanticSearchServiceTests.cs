@@ -1,5 +1,5 @@
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using RAGAdminPanel.Data;
 using RAGAdminPanel.Models;
@@ -9,7 +9,6 @@ using System.Threading.Tasks;
 using Xunit;
 using System.Collections.Generic;
 using System.Threading;
-using System.Collections.ObjectModel;
 
 namespace RAGAdminPanel.Tests;
 
@@ -28,16 +27,18 @@ public class SemanticSearchServiceTests
     {
         // Arrange
         var (db, factory) = CreateInMemoryDb();
+        await using var release = db;
         var vectorStore = new Mock<IVectorStoreService>();
-        var embeddingService = new Mock<IEmbeddingService>();
-        var logger = new Mock<ILogger<SemanticSearchService>>();
+        using var encoder = new LocalTextEncoder();
+        var embeddingService = new LocalEmbeddingService(encoder, NullLogger<LocalEmbeddingService>.Instance);
+        var logger = NullLogger<SemanticSearchService>.Instance;
 
         var service = new SemanticSearchService(
             vectorStore.Object,
-            embeddingService.Object,
+            embeddingService,
             factory,
-            logger.Object,
-            Mock.Of<ILLMService>()
+            logger,
+            llmService: null
         );
 
         // Act
@@ -54,36 +55,28 @@ public class SemanticSearchServiceTests
     public async Task SearchAsync_Returns_Result_Object()
     {
         var (db, factory) = CreateInMemoryDb();
+        await using var release = db;
         var vectorStore = new Mock<IVectorStoreService>();
-        var embeddingService = new Mock<IEmbeddingService>();
-        embeddingService
-            .Setup(e => e.GenerateEmbeddingAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new ReadOnlyMemory<float>(new float[1536]));
-        embeddingService
-            .Setup(e => e.GetProviderInfo())
-            .Returns(new EmbeddingProviderInfo(
-                Name: "Test",
-                ModelName: "test",
-                Dimensions: 1536,
-                IsLocal: true,
-                Description: "mock"));
+        using var encoder = new LocalTextEncoder();
+        var embeddingService = new LocalEmbeddingService(encoder, NullLogger<LocalEmbeddingService>.Instance);
         vectorStore
-            .Setup(v => v.SearchSimilarAsync(It.IsAny<float[]>(), It.IsAny<double>(), It.IsAny<int>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new List<SimilaritySearchResult>());
-        var logger = new Mock<ILogger<SemanticSearchService>>();
+            .Setup(v => v.SearchByOptionsAsync(It.Is<float[]>(values => values.Length == 384),
+                It.IsAny<SearchOptions>(), It.IsAny<int?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([]);
+        var logger = NullLogger<SemanticSearchService>.Instance;
 
         var service = new SemanticSearchService(
             vectorStore.Object,
-            embeddingService.Object,
+            embeddingService,
             factory,
-            logger.Object,
-            Mock.Of<ILLMService>()
+            logger,
+            llmService: null
         );
 
-        var result = await service.SearchAsync("test");
+        var result = await service.SearchAsync("test", new() { RewriteQuery = false, UseReranking = false });
+        vectorStore.Verify(v => v.SearchByOptionsAsync(It.Is<float[]>(values => values.Length == 384),
+            It.IsAny<SearchOptions>(), It.IsAny<int?>(), It.IsAny<CancellationToken>()), Times.Once);
         Assert.NotNull(result);
         Assert.Equal("test", result.Query);
     }
 }
-
-

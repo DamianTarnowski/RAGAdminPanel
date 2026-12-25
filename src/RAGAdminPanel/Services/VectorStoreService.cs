@@ -60,7 +60,7 @@ public class VectorStoreService : IVectorStoreService
             await db.SaveChangesAsync(cancellationToken);
         }
 
-        _logger.LogInformation("Zapisano dokument {DocumentId} z {ChunkCount} chunkami", 
+        _logger.LogInformation("Zapisano dokument {DocumentId} z {ChunkCount} chunkami",
             document.Id, document.Chunks.Count);
 
         return entity.Id;
@@ -159,9 +159,10 @@ public class VectorStoreService : IVectorStoreService
         entity.SourcePath = document.SourcePath;
         entity.FileType = document.FileType;
         entity.Metadata = JsonSerializer.Serialize(document.Metadata);
-        entity.UpdatedAt = DateTime.UtcNow;
+        entity.UpdatedAt = NextVersion(entity.UpdatedAt);
 
         var rowsAffected = await db4.SaveChangesAsync(cancellationToken);
+        document.UpdatedAt = entity.UpdatedAt;
         return rowsAffected > 0;
     }
 
@@ -171,27 +172,103 @@ public class VectorStoreService : IVectorStoreService
 
     public async Task<int> StoreEmbeddingsAsync(Guid documentId, List<TextChunk> chunks, CancellationToken cancellationToken = default)
     {
-        _logger.LogInformation("Zapisywanie {ChunkCount} embeddingów dla dokumentu {DocumentId}", 
-            chunks.Count, documentId);
-
-        var entities = chunks.Select(chunk => new DocumentEmbeddingEntity
+        if (chunks.Count == 0) return 0;
+        await using var db = await _dbFactory.CreateTenantDbContextAsync(_tenantProvider, cancellationToken);
+        var source = await db.Documents.AsNoTracking().Where(d => d.Id == documentId)
+            .Select(d => d.Content).SingleOrDefaultAsync(cancellationToken);
+        if (source is null) return 0;
+        foreach (var chunk in chunks)
         {
-            TenantId = _tenantProvider.TenantId,
+            cancellationToken.ThrowIfCancellationRequested();
+            db.DocumentEmbeddings.Add(MapRow(db.TenantId, documentId, source, chunk));
+        }
+        return await db.SaveChangesAsync(cancellationToken);
+    }
+
+    private static DocumentEmbeddingEntity MapRow(Guid tenant, Guid documentId, string source, TextChunk chunk)
+    {
+        // Old imports sometimes lack coordinates. Never manufacture a match
+        // using IndexOf: a sentence can occur more than once.
+        var located = chunk.StartPosition >= 0 && chunk.EndPosition > chunk.StartPosition &&
+            chunk.EndPosition <= source.Length &&
+            source.AsSpan(chunk.StartPosition..chunk.EndPosition).SequenceEqual(chunk.Content);
+        var vector = IndexedVector.Prepare(chunk.Embedding);
+        return new DocumentEmbeddingEntity
+        {
+            Id = chunk.Id == Guid.Empty ? Guid.NewGuid() : chunk.Id,
+            TenantId = tenant,
             DocumentId = documentId,
             ChunkIndex = chunk.ChunkIndex,
             Content = chunk.Content,
-            Embedding = chunk.Embedding != null ? new Vector(NormalizeToStorageDimension(chunk.Embedding)) : null,
-            EmbeddingDimension = Math.Min(chunk.Embedding?.Length ?? 0, StorageEmbeddingDimension),
+            StartPosition = located ? chunk.StartPosition : null,
+            EndPosition = located ? chunk.EndPosition : null,
+            ChunkMetadataJson = chunk.Metadata.Count == 0 ? null : JsonSerializer.Serialize(chunk.Metadata),
+            Embedding = vector is null ? null : new Vector(vector),
+            EmbeddingDimension = vector is null ? 0 : Math.Min(chunk.Embedding!.Length, StorageEmbeddingDimension),
             EmbeddingModel = chunk.EmbeddingModel ?? "unknown",
             CreatedAt = chunk.CreatedAt
-        }).ToList();
+        };
+    }
 
-        await using var db5 = await _dbFactory.CreateTenantDbContextAsync(_tenantProvider, cancellationToken);
-        db5.DocumentEmbeddings.AddRange(entities);
-        var saved = await db5.SaveChangesAsync(cancellationToken);
-
-        _logger.LogInformation("Zapisano {SavedCount} embeddingów", saved);
+    public async Task<bool> ReplaceDocumentIndexAsync(Models.Document document, CancellationToken cancellationToken = default)
+    {
+        await using var factoryContext = await _dbFactory.CreateTenantDbContextAsync(_tenantProvider, cancellationToken);
+        var tenant = factoryContext.TenantId;
+        var strategy = factoryContext.Database.CreateExecutionStrategy();
+        var expected = document.UpdatedAt;
+        var replacement = NextVersion(expected);
+        var operation = Guid.NewGuid();
+        var values = new Dictionary<string, object>(document.Metadata) { ["indexWriteId"] = operation };
+        var metadata = JsonSerializer.Serialize(values);
+        var saved = await strategy.ExecuteAsync(async ct =>
+        {
+            // Use a clean tracker on every retry. A failed insert must not erase the old index.
+            await using var db = await _dbFactory.CreateDbContextAsync(ct);
+            db.TenantId = tenant;
+            await using var transaction = await db.Database.BeginTransactionAsync(ct);
+            // Use the version read before embedding work began, not the current
+            // row after the expensive operation. The update locks that version.
+            int updated = await db.Documents
+                .Where(d => d.Id == document.Id && d.UpdatedAt == expected && d.Content == document.Content)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(d => d.UpdatedAt, replacement)
+                    .SetProperty(d => d.Metadata, metadata), ct);
+            if (updated != 1)
+            {
+                // A retry can follow a successful COMMIT whose reply never
+                // arrived. The timestamp alone cannot identify our operation.
+                var persisted = await db.Documents.AsNoTracking()
+                    .Where(d => d.Id == document.Id && d.UpdatedAt == replacement)
+                    .Select(d => d.Metadata).SingleOrDefaultAsync(ct);
+                if (string.IsNullOrWhiteSpace(persisted)) return false;
+                using var json = JsonDocument.Parse(persisted);
+                return json.RootElement.ValueKind == JsonValueKind.Object &&
+                    json.RootElement.TryGetProperty("indexWriteId", out var marker) &&
+                    marker.ValueKind == JsonValueKind.String && marker.TryGetGuid(out var found) && found == operation;
+            }
+            await db.DocumentEmbeddings.Where(e => e.DocumentId == document.Id).ExecuteDeleteAsync(ct);
+            foreach (var part in document.Chunks)
+            {
+                ct.ThrowIfCancellationRequested();
+                db.DocumentEmbeddings.Add(MapRow(tenant, document.Id, document.Content, part));
+            }
+            await db.SaveChangesAsync(ct);
+            await transaction.CommitAsync(ct);
+            return true;
+        }, cancellationToken);
+        if (saved)
+        {
+            document.UpdatedAt = replacement;
+            document.Metadata["indexWriteId"] = operation;
+        }
         return saved;
+    }
+
+    private static DateTime NextVersion(DateTime original)
+    {
+        // PostgreSQL timestamptz precision is one microsecond.
+        var micros = Math.Max(DateTime.UtcNow.Ticks / 10, original.Ticks / 10 + 1);
+        return new DateTime(checked(micros * 10), DateTimeKind.Utc);
     }
 
     public async Task<List<DocumentEmbeddingEntity>> GetDocumentEmbeddingsAsync(Guid documentId, CancellationToken cancellationToken = default)
@@ -203,222 +280,51 @@ public class VectorStoreService : IVectorStoreService
             .ToListAsync(cancellationToken);
     }
 
-    public async Task<List<SimilaritySearchResult>> SearchSimilarAsync(
-        float[] queryEmbedding, 
-        double threshold = 0.7, 
-        int maxResults = 10, 
-        string? embeddingModel = null,
-        CancellationToken cancellationToken = default)
-    {
-        var stopwatch = Stopwatch.StartNew();
-        
-        try
+    public Task<List<SimilaritySearchResult>> SearchSimilarAsync(
+        float[] queryEmbedding, double threshold = 0.7, int maxResults = 10,
+        string? embeddingModel = null, CancellationToken cancellationToken = default) =>
+        SearchSimilarAsync(queryEmbedding, threshold, maxResults, embeddingModel, null, cancellationToken);
+
+    public Task<List<SimilaritySearchResult>> SearchSimilarAsync(
+        float[] queryEmbedding, double threshold, int maxResults, string? embeddingModel,
+        int? efSearchOverride, CancellationToken cancellationToken = default) =>
+        SearchByOptionsAsync(queryEmbedding, new SearchOptions
         {
-            // Ustaw ef_search lokalnie w transakcji, jeśli skonfigurowano
-            // ef_search z konfiguracji (docelowo można rozbudować o wartości per-zapytanie)
-            var efSearchToUse = _config?.PostgreSQL?.HnswEfSearch ?? 0;
+            SimilarityThreshold = threshold, MaxResults = maxResults, EmbeddingModel = embeddingModel
+        }, efSearchOverride, cancellationToken);
 
-            if (efSearchToUse > 0)
-            {
-                await using var db7 = await _dbFactory.CreateTenantDbContextAsync(_tenantProvider, cancellationToken);
-                var strategy = db7.Database.CreateExecutionStrategy();
-                List<SimilaritySearchResult> resultsTx = new();
-                await strategy.ExecuteAsync(async () =>
-                {
-                    await using var tx = await db7.Database.BeginTransactionAsync(cancellationToken);
-                    await db7.Database.ExecuteSqlInterpolatedAsync($"SELECT set_config('hnsw.ef_search', CAST({efSearchToUse} AS text), true)", cancellationToken);
-                    resultsTx = await db7.SearchSimilarAsync(NormalizeToStorageDimension(queryEmbedding), threshold, maxResults, embeddingModel);
-                    await tx.CommitAsync(cancellationToken);
-                });
-                stopwatch.Stop();
-                _logger.LogInformation("Similarity search (ef_search={Ef}) zwrócił {ResultCount} wyników w {ElapsedMs}ms", 
-                    efSearchToUse, resultsTx.Count, stopwatch.ElapsedMilliseconds);
-                return resultsTx;
-            }
+    public Task<List<SimilaritySearchResult>> SearchSimilarForBotAsync(
+        Guid botId, float[] queryEmbedding, double threshold = 0.7, int maxResults = 10,
+        string? embeddingModel = null, CancellationToken cancellationToken = default) =>
+        SearchSimilarForBotAsync(botId, queryEmbedding, threshold, maxResults, embeddingModel, null, cancellationToken);
 
-            await using var db8 = await _dbFactory.CreateTenantDbContextAsync(_tenantProvider, cancellationToken);
-            var results = await db8.SearchSimilarAsync(NormalizeToStorageDimension(queryEmbedding), threshold, maxResults, embeddingModel);
-            
-            stopwatch.Stop();
-            _logger.LogInformation("Similarity search zwrócił {ResultCount} wyników w {ElapsedMs}ms", 
-                results.Count, stopwatch.ElapsedMilliseconds);
+    public Task<List<SimilaritySearchResult>> SearchSimilarForBotAsync(
+        Guid botId, float[] queryEmbedding, double threshold, int maxResults, string? embeddingModel,
+        int? efSearchOverride, CancellationToken cancellationToken = default) =>
+        SearchByOptionsAsync(queryEmbedding, new SearchOptions
+        {
+            BotId = botId, SimilarityThreshold = threshold, MaxResults = maxResults, EmbeddingModel = embeddingModel
+        }, efSearchOverride, cancellationToken);
 
+    public async Task<List<SimilaritySearchResult>> SearchByOptionsAsync(
+        float[] queryEmbedding, SearchOptions options, int? efSearchOverride, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (options.MaxResults <= 0 || !double.IsFinite(options.SimilarityThreshold) ||
+            IndexedVector.Prepare(queryEmbedding) is not { } normalized) return [];
+        var configured = efSearchOverride ?? _config.PostgreSQL.HnswEfSearch;
+        var ef = Math.Clamp(Math.Max(configured > 0 ? configured : 40, options.MaxResults), 1, 1000);
+        await using var db = await _dbFactory.CreateTenantDbContextAsync(_tenantProvider, cancellationToken);
+        var strategy = db.Database.CreateExecutionStrategy();
+        return await strategy.ExecuteAsync(async ct =>
+        {
+            await using var tx = await db.Database.BeginTransactionAsync(ct);
+            await db.Database.ExecuteSqlAsync(
+                $"SELECT set_config('hnsw.ef_search', CAST({ef} AS text), true), set_config('hnsw.iterative_scan', 'strict_order', true)", ct);
+            var results = await db.SearchSimilarAsync(normalized, options, ct);
+            await tx.CommitAsync(ct);
             return results;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Błąd podczas wyszukiwania podobieństwa");
-            throw;
-        }
-    }
-
-    public async Task<List<SimilaritySearchResult>> SearchSimilarAsync(
-        float[] queryEmbedding,
-        double threshold,
-        int maxResults,
-        string? embeddingModel,
-        int? efSearchOverride,
-        CancellationToken cancellationToken = default)
-    {
-        // Jeśli przekazano ef_search override – użyj go zamiast wartości z konfiguracji
-        var original = _config?.PostgreSQL?.HnswEfSearch ?? 0;
-        var effectiveEf = efSearchOverride ?? original;
-        var stopwatch = Stopwatch.StartNew();
-        try
-        {
-            if (effectiveEf > 0)
-            {
-                await using var db9 = await _dbFactory.CreateTenantDbContextAsync(_tenantProvider, cancellationToken);
-                var strategy = db9.Database.CreateExecutionStrategy();
-                List<SimilaritySearchResult> resultsTx = new();
-                await strategy.ExecuteAsync(async () =>
-                {
-                    await using var tx = await db9.Database.BeginTransactionAsync(cancellationToken);
-                    await db9.Database.ExecuteSqlInterpolatedAsync($"SELECT set_config('hnsw.ef_search', CAST({effectiveEf} AS text), true)", cancellationToken);
-                    resultsTx = await db9.SearchSimilarAsync(NormalizeToStorageDimension(queryEmbedding), threshold, maxResults, embeddingModel);
-                    await tx.CommitAsync(cancellationToken);
-                });
-                stopwatch.Stop();
-                _logger.LogInformation("Similarity search (ef_search={Ef}) zwrócił {ResultCount} wyników w {ElapsedMs}ms", effectiveEf, resultsTx.Count, stopwatch.ElapsedMilliseconds);
-                return resultsTx;
-            }
-
-            await using var db10 = await _dbFactory.CreateTenantDbContextAsync(_tenantProvider, cancellationToken);
-            var results = await db10.SearchSimilarAsync(NormalizeToStorageDimension(queryEmbedding), threshold, maxResults, embeddingModel);
-            stopwatch.Stop();
-            _logger.LogInformation("Similarity search zwrócił {ResultCount} wyników w {ElapsedMs}ms", results.Count, stopwatch.ElapsedMilliseconds);
-            return results;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Błąd podczas wyszukiwania podobieństwa (ef_override)");
-            throw;
-        }
-    }
-
-    public async Task<List<SimilaritySearchResult>> SearchSimilarForBotAsync(
-        Guid botId,
-        float[] queryEmbedding,
-        double threshold = 0.7,
-        int maxResults = 10,
-        string? embeddingModel = null,
-        CancellationToken cancellationToken = default)
-    {
-        var efSearchToUse = _config?.PostgreSQL?.HnswEfSearch ?? 0;
-        var normalized = NormalizeToStorageDimension(queryEmbedding);
-        var embeddingVector = new Vector(normalized);
-
-        var query = @"
-            SELECT 
-                e.id AS ""Id"",
-                e.document_id AS ""DocumentId"",
-                e.chunk_index AS ""ChunkIndex"",
-                e.content AS ""Content"",
-                e.embedding_model AS ""EmbeddingModel"",
-                d.title AS ""DocumentTitle"",
-                d.created_at AS ""CreatedAt"",
-                d.file_type AS ""DocumentType"",
-                1 - (e.embedding <=> @embedding) AS ""SimilarityScore""
-            FROM document_embeddings e
-            INNER JOIN documents d ON e.document_id = d.id
-            INNER JOIN bot_documents bd ON bd.document_id = e.document_id AND bd.tenant_id = e.tenant_id
-            WHERE e.tenant_id = @tenant AND bd.bot_id = @bot AND 1 - (e.embedding <=> @embedding) >= @threshold";
-
-        var parameters = new List<object>
-        {
-            new Npgsql.NpgsqlParameter("@embedding", embeddingVector),
-            new Npgsql.NpgsqlParameter("@threshold", threshold),
-            new Npgsql.NpgsqlParameter("@tenant", _tenantProvider.TenantId),
-            new Npgsql.NpgsqlParameter("@bot", botId)
-        };
-        if (!string.IsNullOrEmpty(embeddingModel))
-        {
-            query += " AND e.embedding_model = @embeddingModel";
-            parameters.Add(new Npgsql.NpgsqlParameter("@embeddingModel", embeddingModel));
-        }
-        query += " ORDER BY e.embedding <=> @embedding LIMIT @limit";
-        parameters.Add(new Npgsql.NpgsqlParameter("@limit", maxResults));
-
-        if (efSearchToUse > 0)
-        {
-            await using var db11 = await _dbFactory.CreateTenantDbContextAsync(_tenantProvider, cancellationToken);
-            var strategy = db11.Database.CreateExecutionStrategy();
-            List<SimilaritySearchResult> resultsTx = new();
-            await strategy.ExecuteAsync(async () =>
-            {
-                await using var tx = await db11.Database.BeginTransactionAsync(cancellationToken);
-                await db11.Database.ExecuteSqlInterpolatedAsync($"SELECT set_config('hnsw.ef_search', CAST({efSearchToUse} AS text), true)", cancellationToken);
-                resultsTx = await db11.Database.SqlQueryRaw<SimilaritySearchResult>(query, parameters.ToArray()).ToListAsync(cancellationToken);
-                await tx.CommitAsync(cancellationToken);
-            });
-            return resultsTx;
-        }
-
-        await using var db12 = await _dbFactory.CreateTenantDbContextAsync(_tenantProvider, cancellationToken);
-        return await db12.Database.SqlQueryRaw<SimilaritySearchResult>(query, parameters.ToArray()).ToListAsync(cancellationToken);
-    }
-
-    public async Task<List<SimilaritySearchResult>> SearchSimilarForBotAsync(
-        Guid botId,
-        float[] queryEmbedding,
-        double threshold,
-        int maxResults,
-        string? embeddingModel,
-        int? efSearchOverride,
-        CancellationToken cancellationToken = default)
-    {
-        var efSearchToUse = efSearchOverride ?? (_config?.PostgreSQL?.HnswEfSearch ?? 0);
-        var normalized = NormalizeToStorageDimension(queryEmbedding);
-        var embeddingVector = new Vector(normalized);
-
-        var query = @"
-            SELECT 
-                e.id AS ""Id"",
-                e.document_id AS ""DocumentId"",
-                e.chunk_index AS ""ChunkIndex"",
-                e.content AS ""Content"",
-                e.embedding_model AS ""EmbeddingModel"",
-                d.title AS ""DocumentTitle"",
-                d.created_at AS ""CreatedAt"",
-                d.file_type AS ""DocumentType"",
-                1 - (e.embedding <=> @embedding) AS ""SimilarityScore""
-            FROM document_embeddings e
-            INNER JOIN documents d ON e.document_id = d.id
-            INNER JOIN bot_documents bd ON bd.document_id = e.document_id AND bd.tenant_id = e.tenant_id
-            WHERE e.tenant_id = @tenant AND bd.bot_id = @bot AND 1 - (e.embedding <=> @embedding) >= @threshold";
-
-        var parameters = new List<object>
-        {
-            new Npgsql.NpgsqlParameter("@embedding", embeddingVector),
-            new Npgsql.NpgsqlParameter("@threshold", threshold),
-            new Npgsql.NpgsqlParameter("@tenant", _tenantProvider.TenantId),
-            new Npgsql.NpgsqlParameter("@bot", botId)
-        };
-        if (!string.IsNullOrEmpty(embeddingModel))
-        {
-            query += " AND e.embedding_model = @embeddingModel";
-            parameters.Add(new Npgsql.NpgsqlParameter("@embeddingModel", embeddingModel));
-        }
-        query += " ORDER BY e.embedding <=> @embedding LIMIT @limit";
-        parameters.Add(new Npgsql.NpgsqlParameter("@limit", maxResults));
-
-        if (efSearchToUse > 0)
-        {
-            await using var db13 = await _dbFactory.CreateTenantDbContextAsync(_tenantProvider, cancellationToken);
-            var strategy = db13.Database.CreateExecutionStrategy();
-            List<SimilaritySearchResult> resultsTx = new();
-            await strategy.ExecuteAsync(async () =>
-            {
-                await using var tx = await db13.Database.BeginTransactionAsync(cancellationToken);
-                await db13.Database.ExecuteSqlInterpolatedAsync($"SELECT set_config('hnsw.ef_search', CAST({efSearchToUse} AS text), true)", cancellationToken);
-                resultsTx = await db13.Database.SqlQueryRaw<SimilaritySearchResult>(query, parameters.ToArray()).ToListAsync(cancellationToken);
-                await tx.CommitAsync(cancellationToken);
-            });
-            return resultsTx;
-        }
-
-        await using var db14 = await _dbFactory.CreateTenantDbContextAsync(_tenantProvider, cancellationToken);
-        return await db14.Database.SqlQueryRaw<SimilaritySearchResult>(query, parameters.ToArray()).ToListAsync(cancellationToken);
+        }, cancellationToken);
     }
 
     public async Task<int> DeleteDocumentEmbeddingsAsync(Guid documentId, CancellationToken cancellationToken = default)
@@ -431,7 +337,7 @@ public class VectorStoreService : IVectorStoreService
         db15.DocumentEmbeddings.RemoveRange(embeddings);
         var deleted = await db15.SaveChangesAsync(cancellationToken);
 
-        _logger.LogInformation("Usunięto {DeletedCount} embeddingów dla dokumentu {DocumentId}", 
+        _logger.LogInformation("Usunięto {DeletedCount} embeddingów dla dokumentu {DocumentId}",
             deleted, documentId);
 
         return deleted;
@@ -492,7 +398,7 @@ public class VectorStoreService : IVectorStoreService
             // Test podstawowego połączenia
             await using var db18 = await _dbFactory.CreateTenantDbContextAsync(_tenantProvider, cancellationToken);
             status.IsConnected = await db18.TestConnectionAsync();
-            
+
             if (status.IsConnected)
             {
                 // Sprawdź pgvector
@@ -504,7 +410,7 @@ public class VectorStoreService : IVectorStoreService
                     var pgVersion = await db18.Database
                         .SqlQueryRaw<string>("SELECT version()")
                         .FirstOrDefaultAsync(cancellationToken);
-                    
+
                     status.PostgreSQLVersion = pgVersion ?? "Unknown";
 
                     if (status.IsPgVectorAvailable)
@@ -512,7 +418,7 @@ public class VectorStoreService : IVectorStoreService
                         var vectorVersion = await db18.Database
                             .SqlQueryRaw<string>("SELECT extversion FROM pg_extension WHERE extname = 'vector'")
                             .FirstOrDefaultAsync(cancellationToken);
-                        
+
                         status.PgVectorVersion = vectorVersion ?? "Unknown";
                     }
                 }
@@ -539,12 +445,19 @@ public class VectorStoreService : IVectorStoreService
         return status;
     }
 
-    public async Task<List<Models.Document>> SearchDocumentsAsync(string query, int limit = 10, CancellationToken cancellationToken = default)
+    public Task<List<Models.Document>> SearchDocumentsAsync(
+        string query, int limit = 10, CancellationToken cancellationToken = default) =>
+        SearchDocumentsAsync(query, new SearchOptions { MaxResults = limit }, cancellationToken);
+
+    public async Task<List<Models.Document>> SearchDocumentsAsync(
+        string query, SearchOptions options, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (options.MaxResults <= 0 || string.IsNullOrWhiteSpace(query)) return [];
         // PostgreSQL Full-Text Search (tsvector + ts_rank_cd) na tytule i treści
         // Używamy konfiguracji 'simple' (językowo neutralna); indeksy można dodać później
         var sql = @"
-            SELECT 
+            SELECT
                 d.id AS ""Id"",
                 d.title AS ""Title"",
                 d.content AS ""Content"",
@@ -559,21 +472,31 @@ public class VectorStoreService : IVectorStoreService
                     plainto_tsquery('simple', @q)
                 ) AS ""Rank""
             FROM documents d
-            WHERE d.tenant_id = @tenant
-              AND (
+            WHERE (
                 setweight(to_tsvector('simple', coalesce(d.title,'')), 'A') ||
                 setweight(to_tsvector('simple', coalesce(d.content,'')), 'B')
               ) @@ plainto_tsquery('simple', @q)
-            ORDER BY ""Rank"" DESC, d.created_at DESC
-            LIMIT @limit";
+            ";
 
-        await using var db19 = await _dbFactory.CreateTenantDbContextAsync(_tenantProvider, cancellationToken);
-        var rows = await db19.Database
-            .SqlQueryRaw<FullTextDocRow>(sql,
-                new Npgsql.NpgsqlParameter("@q", query),
-                new Npgsql.NpgsqlParameter("@tenant", _tenantProvider.TenantId),
-                new Npgsql.NpgsqlParameter("@limit", limit))
-            .ToListAsync(cancellationToken);
+        await using var db = await _dbFactory.CreateTenantDbContextAsync(_tenantProvider, cancellationToken);
+        List<object> parameters =
+        [
+            new Npgsql.NpgsqlParameter("q", query),
+            new Npgsql.NpgsqlParameter("limit", options.MaxResults)
+        ];
+        sql += " AND " + DocumentScope.Where(db.TenantId, options, parameters);
+        if (!string.IsNullOrWhiteSpace(options.EmbeddingModel))
+        {
+            sql += """
+                 AND EXISTS (
+                    SELECT 1 FROM document_embeddings e
+                    WHERE e.tenant_id = d.tenant_id AND e.document_id = d.id AND e.embedding_model = @model
+                 )
+                """;
+            parameters.Add(new Npgsql.NpgsqlParameter("model", options.EmbeddingModel));
+        }
+        sql += " ORDER BY \"Rank\" DESC, d.created_at DESC, d.id LIMIT @limit";
+        var rows = await db.Database.SqlQueryRaw<FullTextDocRow>(sql, [.. parameters]).ToListAsync(cancellationToken);
 
         var results = new List<Models.Document>(rows.Count);
         foreach (var row in rows)
@@ -615,58 +538,35 @@ public class VectorStoreService : IVectorStoreService
 
     public async Task<List<Guid>> StoreBatchDocumentsAsync(List<Models.Document> documents, CancellationToken cancellationToken = default)
     {
-        _logger.LogInformation("Rozpoczynanie batch zapisywania {DocumentCount} dokumentów", documents.Count);
-
-        var entities = documents.Select(doc => new DocumentEntity
+        if (documents.Count == 0) return [];
+        await using var db = await _dbFactory.CreateTenantDbContextAsync(_tenantProvider, cancellationToken);
+        foreach (var document in documents)
         {
-            TenantId = _tenantProvider.TenantId,
-            Id = doc.Id,
-            Title = doc.Title,
-            Content = doc.Content,
-            SourcePath = doc.SourcePath,
-            FileType = doc.FileType,
-            Metadata = JsonSerializer.Serialize(doc.Metadata),
-            CreatedAt = doc.CreatedAt,
-            UpdatedAt = doc.UpdatedAt
-        }).ToList();
-
-        await using var db20 = await _dbFactory.CreateTenantDbContextAsync(_tenantProvider, cancellationToken);
-        db20.Documents.AddRange(entities);
-        await db20.SaveChangesAsync(cancellationToken);
-
-        // Zapisz embeddingi batch
-        var allEmbeddings = new List<DocumentEmbeddingEntity>();
-        
-        foreach (var doc in documents)
-        {
-            if (doc.Chunks.Any())
+            cancellationToken.ThrowIfCancellationRequested();
+            var metadata = new Dictionary<string, object>(document.Metadata) { ["fileSizeBytes"] = document.FileSizeBytes };
+            var entity = new DocumentEntity
             {
-                var embeddings = doc.Chunks.Select(chunk => new DocumentEmbeddingEntity
-                {
-                    TenantId = _tenantProvider.TenantId,
-                    DocumentId = doc.Id,
-                    ChunkIndex = chunk.ChunkIndex,
-                    Content = chunk.Content,
-                    Embedding = chunk.Embedding != null ? new Vector(NormalizeToStorageDimension(chunk.Embedding)) : null,
-                    EmbeddingDimension = chunk.Embedding?.Length ?? 0,
-                    EmbeddingModel = chunk.EmbeddingModel ?? "unknown",
-                    CreatedAt = chunk.CreatedAt
-                });
-                
-                allEmbeddings.AddRange(embeddings);
+                TenantId = db.TenantId,
+                Id = document.Id,
+                Title = document.Title,
+                Content = document.Content,
+                SourcePath = document.SourcePath,
+                FileType = document.FileType,
+                Metadata = JsonSerializer.Serialize(metadata),
+                CreatedAt = document.CreatedAt,
+                UpdatedAt = document.UpdatedAt
+            };
+            foreach (var chunk in document.Chunks)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                entity.Embeddings.Add(MapRow(db.TenantId, entity.Id, entity.Content, chunk));
             }
+            db.Documents.Add(entity);
         }
 
-        if (allEmbeddings.Any())
-        {
-            db20.DocumentEmbeddings.AddRange(allEmbeddings);
-            await db20.SaveChangesAsync(cancellationToken);
-        }
-
-        _logger.LogInformation("Zapisano batch {DocumentCount} dokumentów z {EmbeddingCount} embeddingami", 
-            documents.Count, allEmbeddings.Count);
-
-        return entities.Select(e => e.Id).ToList();
+        // One EF transaction covers the documents and their complete set of rows.
+        await db.SaveChangesAsync(cancellationToken);
+        return [.. documents.Select(document => document.Id)];
     }
 
     public async Task<bool> RebuildVectorIndexesAsync(CancellationToken cancellationToken = default)
@@ -682,7 +582,7 @@ public class VectorStoreService : IVectorStoreService
 
             // Przebuduj indeks HNSW
             await dbIdx.Database.ExecuteSqlRawAsync(@"
-                CREATE INDEX idx_document_embeddings_vector 
+                CREATE INDEX idx_document_embeddings_vector
                 ON document_embeddings USING hnsw (embedding vector_cosine_ops)
                 WITH (m = 16, ef_construction = 64)", cancellationToken);
 
@@ -703,7 +603,7 @@ public class VectorStoreService : IVectorStoreService
     private static Models.Document MapToDocument(DocumentEntity entity)
     {
         var metadata = new Dictionary<string, object>();
-        
+
         if (!string.IsNullOrEmpty(entity.Metadata))
         {
             try
@@ -742,7 +642,7 @@ public class VectorStoreService : IVectorStoreService
         {
             Id = entity.Id,
             Title = entity.Title,
-            Content = entity.Content,
+            Content = entity.Content ?? string.Empty,
             SourcePath = entity.SourcePath,
             FileType = entity.FileType ?? "",
             Metadata = metadata,
@@ -765,25 +665,16 @@ public class VectorStoreService : IVectorStoreService
                 : null,
             EmbeddingModel = entity.EmbeddingModel,
             CreatedAt = entity.CreatedAt,
-            StartPosition = entity.StartPosition,
-            EndPosition = entity.EndPosition,
-            Metadata = entity.ChunkMetadata
+            StartPosition = entity.StartPosition ?? 0,
+            EndPosition = entity.EndPosition ?? 0,
+            Metadata = entity.ChunkMetadataJson is null ? [] :
+                JsonSerializer.Deserialize<Dictionary<string, object>>(entity.ChunkMetadataJson) ?? []
         };
     }
 
-    private const int StorageEmbeddingDimension = 1536;
+    private const int StorageEmbeddingDimension = IndexedVector.Dimension;
 
-    private static float[] NormalizeToStorageDimension(float[] source)
-    {
-        if (source.Length == StorageEmbeddingDimension)
-            return source;
-        if (source.Length > StorageEmbeddingDimension)
-            return source.Take(StorageEmbeddingDimension).ToArray();
-
-        var padded = new float[StorageEmbeddingDimension];
-        Array.Copy(source, padded, source.Length);
-        return padded;
-    }
+    private static float[] NormalizeToStorageDimension(float[] source) => IndexedVector.Normalize(source);
 
     private static float[] TrimToOriginalDimension(float[] stored, int originalDimension)
     {

@@ -321,6 +321,10 @@ public class ConversationMessage
 /// </summary>
 public class SourceReference
 {
+    public Guid DocumentId { get; set; }
+    public int? StartPosition { get; set; }
+    public int? EndPosition { get; set; }
+
     /// <summary>
     /// ID chunka/źródła
     /// </summary>

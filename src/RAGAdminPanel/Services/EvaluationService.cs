@@ -1,215 +1,181 @@
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using RAGAdminPanel.Data;
 using RAGAdminPanel.Data.Entities;
-using System.Diagnostics;
 
 namespace RAGAdminPanel.Services;
 
-public class EvaluationService : IEvaluationService
+/// <summary>Measure retrieval against document ids. No generated answers, judge calls or synthetic scores.</summary>
+public sealed class EvaluationService(
+    IDbContextFactory<RAGDbContext> factory,
+    ILogger<EvaluationService> logger,
+    ITenantProvider tenant,
+    IServiceScopeFactory scopes) : IEvaluationService
 {
-    private readonly IDbContextFactory<RAGDbContext> _dbFactory;
-    private readonly ILogger<EvaluationService> _logger;
-    private readonly ITenantProvider _tenantProvider;
+    public Task<EvaluationRunEntity> StartEvaluationAsync(
+        int datasetSize = 200, string profile = "default", Guid? botId = null, RAGOptions? ragOptions = null,
+        CancellationToken cancellationToken = default) =>
+        MeasureAsync(new TitleProbe(datasetSize), profile, botId, ragOptions, null, cancellationToken);
 
-    public EvaluationService(IDbContextFactory<RAGDbContext> dbFactory, ILogger<EvaluationService> logger, ITenantProvider tenantProvider)
+    public async Task<EvaluationRunEntity> MeasureAsync(
+        EvaluationInput input, string profile, Guid? botId, RAGOptions? ragOptions,
+        IProgress<(int Completed, int Total)>? progress, CancellationToken ct)
     {
-        _dbFactory = dbFactory;
-        _logger = logger;
-        _tenantProvider = tenantProvider;
-    }
-
-    public async Task<EvaluationRunEntity> StartEvaluationAsync(int datasetSize = 200, string profile = "default", Guid? botId = null, RAGOptions? ragOptions = null, CancellationToken cancellationToken = default)
-    {
+        var tenantId = tenant.TenantId;
+        await using var scope = scopes.CreateAsyncScope();
+        var provider = scope.ServiceProvider;
+        var owner = provider.GetRequiredService<ITenantProvider>();
+        owner.TenantId = tenantId;
+        await using var db = await factory.CreateTenantDbContextAsync(owner, CancellationToken.None);
+        var store = provider.GetRequiredService<IVectorStoreService>();
+        var local = ragOptions?.UseHybridSearch == true ? provider.GetRequiredService<LocalEmbeddingService>() : null;
+        var requested = ragOptions?.SearchOptions ?? new();
+        var options = new SearchOptions
+        {
+            BotId = botId, MaxResults = 10, IncludeContext = false, RewriteQuery = false, UseReranking = false,
+            FusionStrategy = requested.FusionStrategy, RrfK = Math.Max(1, requested.RrfK),
+            SemanticWeight = double.IsFinite(requested.SemanticWeight) ? Math.Clamp(requested.SemanticWeight, 0, 1) : 0.7,
+            SimilarityThreshold = 0
+        };
+        var vectorOptions = options.ForHybridRanking();
+        if (local?.GetProviderInfo() is { } info)
+            vectorOptions.EmbeddingModel = $"{info.ModelName}/{info.Dimensions}";
+        var source = input is TitleProbe ? "titles" : "labels";
         var run = new EvaluationRunEntity
         {
-            Id = Guid.NewGuid(),
-            TenantId = _tenantProvider.TenantId,
-            Profile = profile,
-            Status = "Pending",
-            DatasetSize = datasetSize,
-            StartedAt = DateTime.UtcNow,
-            MetricsJson = "{}",
-            BotId = botId,
-            RagConfigJson = ragOptions is null ? "{}" : System.Text.Json.JsonSerializer.Serialize(ragOptions)
+            Id = Guid.NewGuid(), TenantId = tenantId, BotId = botId, Status = "Running",
+            Profile = string.IsNullOrWhiteSpace(profile) ? "default" : profile.Trim(),
+            StartedAt = DateTime.UtcNow, DatasetSize = 0,
+            // Only persist the retrieval recipe. Request metadata can contain private settings.
+            RagConfigJson = JsonSerializer.Serialize(new
+            {
+                protocol = RetrievalReport.Current, source,
+                model = vectorOptions.EmbeddingModel,
+                mode = local is null ? "fulltext" : options.FusionStrategy.ToString(),
+                options.SemanticWeight, options.RrfK
+            }, JsonSerializerOptions.Web)
         };
-        await using (var db = await _dbFactory.CreateTenantDbContextAsync(_tenantProvider, cancellationToken))
+        if (run.Profile.Length > 100)
         {
-            db.EvaluationRuns.Add(run);
-            await db.SaveChangesAsync(cancellationToken);
+            run.Status = "Rejected";
+            run.Notes = "Nazwa profilu może mieć najwyżej 100 znaków.";
+            run.FinishedAt = DateTime.UtcNow;
+            return run;
         }
 
-        _ = Task.Run(async () =>
+        // The user can cancel this awaited operation. It never keeps running
+        // in a captured Blazor scope or launches a detached Python process.
+        // Commit one terminal record. A cancelled request or a dead host
+        // cannot leave an intermediate Running state in the database.
+        try
         {
-            try
+            ct.ThrowIfCancellationRequested();
+            var selection = await SelectQuestionsAsync(db, input, botId, ct);
+            if (selection is InvalidQuestion problem)
             {
-                await RunEvaluationPipelineAsync(run.Id, cancellationToken);
+                run.Status = "Rejected";
+                run.Notes = problem.Message;
             }
-            catch (Exception ex)
+            else if (selection is QuestionSet batch)
             {
-                var msg = ex.Message;
-                if (msg.Contains("invalid_api_key", StringComparison.OrdinalIgnoreCase) || msg.Contains("Incorrect API key", StringComparison.OrdinalIgnoreCase))
+                run.DatasetSize = batch.Questions.Count;
+                progress?.Report((0, run.DatasetSize));
+                int vectorMatches = 0;
+                List<RankedCase> observations = new(run.DatasetSize);
+                foreach (var question in batch.Questions)
                 {
-                    msg += " — Ustaw poprawny API Key w Ustawieniach → Chat LLM (i/lub Analysis), a następnie spróbuj ponownie.";
+                    ct.ThrowIfCancellationRequested();
+                    var documents = await store.SearchDocumentsAsync(question.Query, options, ct);
+                    Guid[] retrieved;
+                    if (local is null)
+                    {
+                        retrieved = [.. documents.Select(doc => doc.Id)];
+                    }
+                    else
+                    {
+                        var vector = await local.GenerateEmbeddingAsync(question.Query, ct);
+                        if (!vector.HasValue) throw new InvalidOperationException("Brak lokalnego wektora zapytania.");
+                        var hits = await store.SearchByOptionsAsync(vector.Value.ToArray(), vectorOptions, null, ct);
+                        if (hits.Count > 0) vectorMatches++;
+                        var combined = HybridRanking.Combine(hits.Select(SearchResultItem.FromVector),
+                            documents, options, question.Query, run.StartedAt);
+                        retrieved = [.. combined.Select(item => item.DocumentId)];
+                    }
+                    observations.Add(new(question.Expected, retrieved));
+                    if (observations.Count % 5 == 0 || observations.Count == run.DatasetSize)
+                        progress?.Report((observations.Count, run.DatasetSize));
                 }
-                _logger.LogError(ex, "Evaluation failed: {Message}", msg);
-                await using var db2 = await _dbFactory.CreateTenantDbContextAsync(_tenantProvider, cancellationToken);
-                var dbRun = await db2.EvaluationRuns.FirstOrDefaultAsync(r => r.Id == run.Id, cancellationToken);
-                if (dbRun != null)
-                {
-                    dbRun.Status = "Failed";
-                    dbRun.FinishedAt = DateTime.UtcNow;
-                    dbRun.Notes = msg;
-                    await db2.SaveChangesAsync(cancellationToken);
-                }
-            }
-        }, cancellationToken);
 
+                ct.ThrowIfCancellationRequested();
+                var report = RetrievalReport.Score(source, observations) with
+                {
+                    WithVectorCandidates = local is null ? null : vectorMatches
+                };
+                run.MetricsJson = JsonSerializer.Serialize(report, JsonSerializerOptions.Web);
+                run.Status = "Success";
+            }
+            else throw new InvalidOperationException("Brak wyboru zbioru danych.");
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            run.Status = "Cancelled";
+            run.Notes = "Przerwano pomiar. Nie opublikowano częściowych wyników.";
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            logger.LogError("Pomiar {RunId} nie powiódł się ({Kind}).", run.Id, ex.GetType().Name);
+            run.Status = "Failed";
+            run.Notes = "Nie udało się dokończyć pomiaru. Sprawdź dostępność indeksu i wybranego modelu.";
+        }
+        run.FinishedAt = DateTime.UtcNow;
+        using var saveTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        db.EvaluationRuns.Add(run);
+        await db.SaveChangesAsync(saveTimeout.Token);
         return run;
+    }
+
+    private static async Task<QuestionInput> SelectQuestionsAsync(
+        RAGDbContext db, EvaluationInput input, Guid? botId, CancellationToken ct)
+    {
+        var eligible = db.Documents.AsNoTracking();
+        if (botId.HasValue)
+            eligible = eligible.Where(doc => db.BotDocuments.Any(link =>
+                link.TenantId == doc.TenantId && link.DocumentId == doc.Id && link.BotId == botId.Value));
+        if (input is TitleProbe probe)
+        {
+            if (probe.Limit is < 1 or > 2000)
+                return new InvalidQuestion("Wybierz od 1 do 2000 dokumentów.");
+            var available = eligible.Where(doc => doc.Title.Trim() != "")
+                .Select(doc => new { Key = doc.Title.Trim().ToLower(), doc.Id });
+            var titles = available.Select(doc => doc.Key).Distinct().OrderBy(key => key).Take(probe.Limit);
+            var sources = await available.Where(doc => titles.Contains(doc.Key))
+                .OrderBy(doc => doc.Key).ThenBy(doc => doc.Id).ToListAsync(ct);
+            if (sources.Count == 0) return new InvalidQuestion("W tym zbiorze nie ma dokumentów z tytułem.");
+            return new QuestionSet([.. sources.GroupBy(doc => doc.Key)
+                .Select(group => new RetrievalQuestion(group.Key, [.. group.Select(doc => doc.Id)]))]);
+        }
+
+        if (input is not QuestionSet set || set.Questions.Count is < 1 or > 2000 ||
+            set.Questions.Any(row => string.IsNullOrWhiteSpace(row.Query) || row.Query.Length > 2000 ||
+                row.Expected is not { Length: > 0 and <= 100 } || row.Expected.Contains(Guid.Empty)))
+            return new InvalidQuestion("Sprawdź pytania i listę oczekiwanych dokumentów.");
+
+        var ids = set.Questions.SelectMany(row => row.Expected).Distinct().ToArray();
+        if (await eligible.CountAsync(doc => ids.Contains(doc.Id), ct) != ids.Length)
+            return new InvalidQuestion("Co najmniej jeden wskazany dokument nie należy do wybranego zbioru.");
+        return set;
     }
 
     public async Task<EvaluationRunEntity?> GetEvaluationAsync(Guid id, CancellationToken cancellationToken = default)
     {
-        await using var db = await _dbFactory.CreateTenantDbContextAsync(_tenantProvider, cancellationToken);
-        return await db.EvaluationRuns.AsNoTracking().FirstOrDefaultAsync(r => r.Id == id, cancellationToken);
+        await using var db = await factory.CreateTenantDbContextAsync(tenant, cancellationToken);
+        return await db.EvaluationRuns.AsNoTracking().SingleOrDefaultAsync(run => run.Id == id, cancellationToken);
     }
 
     public async Task<List<EvaluationRunEntity>> GetRecentEvaluationsAsync(int take = 20, CancellationToken cancellationToken = default)
     {
-        await using var db = await _dbFactory.CreateTenantDbContextAsync(_tenantProvider, cancellationToken);
-        return await db.EvaluationRuns.AsNoTracking()
-            .OrderByDescending(r => r.StartedAt)
-            .Take(take)
-            .ToListAsync(cancellationToken);
-    }
-
-    private async Task RunEvaluationPipelineAsync(Guid runId, CancellationToken cancellationToken)
-    {
-        await using var db = await _dbFactory.CreateTenantDbContextAsync(_tenantProvider, cancellationToken);
-        var run = await db.EvaluationRuns.FirstAsync(r => r.Id == runId, cancellationToken);
-        run.Status = "Running";
-        await db.SaveChangesAsync(cancellationToken);
-
-        // 1) Eksport korpusu dla tenant/bot (JSONL)
-        var workDir = Path.Combine(Path.GetTempPath(), $"rag_eval_{runId}");
-        Directory.CreateDirectory(workDir);
-        var corpusPath = Path.Combine(workDir, "corpus.jsonl");
-        var ragConfigPath = Path.Combine(workDir, "rag_config.json");
-        var datasetPath = Path.Combine(workDir, "dataset.jsonl");
-        var metricsPath = Path.Combine(workDir, "metrics.json");
-
-        await File.WriteAllTextAsync(ragConfigPath, run.RagConfigJson, cancellationToken);
-
-        // Pobierz dokumenty w scope bota lub wszystkich
-        IEnumerable<DocumentEntity> docsQuery;
-        if (run.BotId.HasValue)
-        {
-            docsQuery = await db.BotDocuments
-                .Where(x => x.TenantId == run.TenantId && x.BotId == run.BotId.Value)
-                .Join(db.Documents, bd => bd.DocumentId, d => d.Id, (bd, d) => d)
-                .AsNoTracking()
-                .ToListAsync(cancellationToken);
-        }
-        else
-        {
-            docsQuery = await db.Documents
-                .AsNoTracking()
-                .Where(d => d.TenantId == run.TenantId)
-                .ToListAsync(cancellationToken);
-        }
-
-        using (var sw = new StreamWriter(corpusPath))
-        {
-            foreach (var d in docsQuery)
-            {
-                var line = System.Text.Json.JsonSerializer.Serialize(new
-                {
-                    id = d.Id,
-                    title = d.Title,
-                    content = d.Content,
-                    created_at = d.CreatedAt,
-                    file_type = d.FileType
-                });
-                await sw.WriteLineAsync(line);
-            }
-        }
-
-        // 2) Uruchom Python eval (best-effort). Jeżeli brak Pythona lub skryptów – fallback do symulacji
-        bool success = await TryRunPythonEvaluationAsync(workDir, corpusPath, datasetPath, metricsPath, run.DatasetSize, cancellationToken);
-
-        if (success && File.Exists(metricsPath))
-        {
-            run.MetricsJson = await File.ReadAllTextAsync(metricsPath, cancellationToken);
-            run.Status = "Success";
-            run.FinishedAt = DateTime.UtcNow;
-            await db.SaveChangesAsync(cancellationToken);
-            return;
-        }
-
-        // Fallback: symulacja
-        var metrics = new Dictionary<string, object>
-        {
-            ["faithfulness"] = 0.82,
-            ["answer_relevancy"] = 0.80,
-            ["context_precision"] = 0.70,
-            ["context_recall"] = 0.76,
-            ["hit@5"] = 0.90,
-            ["mrr@10"] = 0.65
-        };
-        run.MetricsJson = System.Text.Json.JsonSerializer.Serialize(metrics);
-        run.Status = "Success";
-        run.FinishedAt = DateTime.UtcNow;
-        await db.SaveChangesAsync(cancellationToken);
-    }
-
-    private static async Task<bool> TryRunPythonEvaluationAsync(
-        string workDir,
-        string corpusPath,
-        string datasetPath,
-        string metricsPath,
-        int datasetSize,
-        CancellationToken cancellationToken)
-    {
-        try
-        {
-            // 1) python eval/generate_dataset.py --corpus corpus.jsonl --out dataset.jsonl --size N
-            var gen = new ProcessStartInfo
-            {
-                FileName = "python",
-                Arguments = $"eval/generate_dataset.py --corpus \"{corpusPath}\" --out \"{datasetPath}\" --size {datasetSize}",
-                WorkingDirectory = AppContext.BaseDirectory,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false
-            };
-            using (var p1 = Process.Start(gen))
-            {
-                if (p1 == null) return false;
-                await p1.WaitForExitAsync(cancellationToken);
-                if (p1.ExitCode != 0) return false;
-            }
-
-            // 2) python eval/run_ragas.py --dataset dataset.jsonl --out metrics.json
-            var run = new ProcessStartInfo
-            {
-                FileName = "python",
-                Arguments = $"eval/run_ragas.py --dataset \"{datasetPath}\" --out \"{metricsPath}\"",
-                WorkingDirectory = AppContext.BaseDirectory,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false
-            };
-            using (var p2 = Process.Start(run))
-            {
-                if (p2 == null) return false;
-                await p2.WaitForExitAsync(cancellationToken);
-                return p2.ExitCode == 0 && File.Exists(metricsPath);
-            }
-        }
-        catch
-        {
-            return false;
-        }
+        await using var db = await factory.CreateTenantDbContextAsync(tenant, cancellationToken);
+        return await db.EvaluationRuns.AsNoTracking().OrderByDescending(run => run.StartedAt)
+            .ThenBy(run => run.Id).Take(take).ToListAsync(cancellationToken);
     }
 }
-
-

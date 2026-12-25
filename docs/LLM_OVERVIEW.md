@@ -1,5 +1,7 @@
 # LLM Overview – Jak działa ten RAG (skrót do „wklejenia” innemu LLM)
 
+**Materiał archiwalny.** Ta notatka opisuje wcześniejszy etap projektu. Zobacz [aktualną dokumentację](README.md) i [zakres weryfikacji](TESTS.md).
+
 ## Kontekst
 - System: .NET 9 + Blazor Server, PostgreSQL + pgvector, Semantic Kernel
 - Indeks: `document_embeddings(embedding vector(1536), embedding_dimension int, embedding_model text)` z HNSW

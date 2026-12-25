@@ -1,106 +1,140 @@
 @inherits LayoutComponentBase
 @using RAGAdminPanel.Components
 @using Microsoft.EntityFrameworkCore
+@using Microsoft.AspNetCore.Components.Routing
+@implements IAsyncDisposable
+@inject ITenantProvider Tenant
+@inject IDbContextFactory<RAGDbContext> Factory
+@inject NavigationManager Navigation
 
-<MudThemeProvider />
+<MudThemeProvider Theme="@theme" />
 <MudPopoverProvider />
 <MudDialogProvider />
 <MudSnackbarProvider />
 
-<MudLayout>
-    <MudAppBar Elevation="0">
-        <MudIconButton Icon="Icons.Material.Filled.Menu" Color="Color.Inherit" Edge="Edge.Start" OnClick="@((e) => DrawerToggle())" />
-        <MudSpacer />
-        <MudText Typo="Typo.h6">🧠 RAG Admin Panel</MudText>
-        <MudSpacer />
-        <MudSelect T="string" Dense="true" Value="_selectedTenant" ValueChanged="OnTenantChangedValueChanged" Label="Tenant" Variant="Variant.Outlined" Class="mr-2" Style="min-width: 220px">
-            @foreach (var t in _tenants)
+<div class="ra-frame">
+    <a class="ra-skip" href="@SkipLink" @onclick="SkipAsync" @onclick:preventDefault>Przejdź do treści</a>
+    <header class="ra-top">
+        <a class="ra-brand" href="/">
+            <img src="book.svg" width="36" height="36" alt="" />
+            RAG Admin Panel
+        </a>
+        <div class="ra-workspace">
+            <label for="organization">Organizacja</label>
+            <select id="organization" value="@Tenant.TenantId" @onchange="ChangeTenant" disabled="@(tenants.Count == 0)">
+                @if (tenants.All(row => row.Id != Tenant.TenantId))
+                {
+                    <option value="@Tenant.TenantId">Bieżąca</option>
+                }
+                @foreach (var entry in tenants)
+                {
+                    <option value="@entry.Id">@entry.Name</option>
+                }
+            </select>
+            @if (unavailable)
             {
-                <MudSelectItem T="string" Value="@t.Id.ToString()">@t.Name</MudSelectItem>
+                <button class="ra-inline" @onclick="LoadTenantsAsync">Ponów odczyt</button>
             }
-        </MudSelect>
-        <MudIconButton Icon="@Icons.Material.Filled.GroupAdd" Color="Color.Inherit" OnClick="OpenTenantDialog" />
-        <MudIconButton Icon="Icons.Material.Filled.Settings" Color="Color.Inherit" Href="/settings" />
-    </MudAppBar>
-    
-    <MudDrawer Open="_drawerOpen" OpenChanged="@((bool value) => _drawerOpen = value)" Elevation="1">
-        <MudDrawerHeader>
-            <MudText Typo="Typo.h6">🧠 RAG System</MudText>
-        </MudDrawerHeader>
+        </div>
+        <button class="ra-btn ra-menu" aria-expanded="@(menuOpen ? "true" : "false")" aria-controls="sections"
+                @onclick="() => menuOpen = !menuOpen">
+            <MudIcon Icon="@Icons.Material.Filled.Menu" /> Menu
+        </button>
+    </header>
+    <div class="ra-side @(menuOpen ? "open" : "")" id="sections">
         <NavMenu />
-    </MudDrawer>
-    
-    <MudMainContent>
-        <MudContainer MaxWidth="MaxWidth.ExtraLarge" Class="my-6 pt-6">
-            @Body
-        </MudContainer>
-    </MudMainContent>
-</MudLayout>
-
-@* Komponenty notyfikacji o API keys *@
-<ApiKeyNotificationComponent />
-<ApiKeyStatusIndicator />
+    </div>
+    <main @ref="content" id="content" class="ra-main" tabindex="-1" @key="Tenant.TenantId">
+        @Body
+        <ApiKeyNotificationComponent />
+    </main>
+</div>
 
 @code {
-    bool _drawerOpen = true;
-    private string _selectedTenant = Services.TenantProvider.DefaultTenant.ToString();
-    private List<TenantVm> _tenants = new() { new TenantVm{ Id = Services.TenantProvider.DefaultTenant, Name = "Default" } };
-    [Inject] public ISnackbar Snackbar { get; set; } = default!;
-    [Inject] public NavigationManager Nav { get; set; } = default!;
-    [Inject] public RAGAdminPanel.Services.ITenantProvider TenantProvider { get; set; } = default!;
-    [Inject] public RAGAdminPanel.Services.ISettingsService SettingsService { get; set; } = default!;
-    [Inject] public IDbContextFactory<RAGAdminPanel.Data.RAGDbContext> DbFactory { get; set; } = default!;
+    private bool menuOpen, disposed, unavailable;
+    private CancellationTokenSource? tenantRequest;
+    private ElementReference content;
+    private string SkipLink => new Uri(Navigation.Uri).PathAndQuery + "#content";
 
-    void DrawerToggle()
+    private async Task SkipAsync()
     {
-        _drawerOpen = !_drawerOpen;
+        try { await content.FocusAsync(); }
+        catch (JSDisconnectedException) { }
+    }
+    private readonly MudTheme theme = new()
+    {
+        PaletteLight = new PaletteLight
+        {
+            Primary = "#164b3c", Secondary = "#82501d", Info = "#22577a",
+            Success = "#21613d", Error = "#a22e39", Warning = "#89500d",
+            Background = "#f8f6ec", Surface = "#fffef9", TextPrimary = "#143b32",
+            TextSecondary = "#4c625a"
+        }
+    };
+    private List<TenantEntity> tenants = [];
+
+    protected override async Task OnInitializedAsync()
+    {
+        Tenant.Changed += Changed;
+        Navigation.LocationChanged += Navigated;
+        await LoadTenantsAsync();
     }
 
-    protected override async Task OnAfterRenderAsync(bool firstRender)
+    private async Task LoadTenantsAsync()
     {
-        if (!firstRender) return;
-        // Załaduj listę tenantów po pierwszym renderze (żeby nie blokować prerenderu)
+        if (disposed) return;
+        var previous = tenantRequest;
+        using var request = new CancellationTokenSource();
+        tenantRequest = request;
+        if (previous is not null) await previous.CancelAsync();
         try
         {
-            var ids = new HashSet<Guid>();
-            await using (var db = await DbFactory.CreateTenantDbContextAsync(TenantProvider))
-            {
-                var fromSettings = await db.UiSettings.Select(s => s.TenantId).Distinct().ToListAsync();
-                foreach (var id in fromSettings) ids.Add(id);
-                var fromConvs = await db.ChatConversations.Select(c => c.TenantId).Distinct().ToListAsync();
-                foreach (var id in fromConvs) ids.Add(id);
-            }
-            if (!ids.Contains(TenantProvider.TenantId)) ids.Add(TenantProvider.TenantId);
-            _tenants = ids.Select(id => new TenantVm { Id = id, Name = id == Services.TenantProvider.DefaultTenant ? "Default" : $"Tenant {id.ToString()[..8]}" }).ToList();
-            _selectedTenant = TenantProvider.TenantId.ToString();
-            StateHasChanged();
+            await using var db = await Factory.CreateTenantDbContextAsync(Tenant, request.Token);
+            var loaded = await db.Tenants.AsNoTracking().OrderBy(row => row.Name).ThenBy(row => row.Id)
+                .ToListAsync(request.Token);
+            if (request != tenantRequest || disposed) return;
+            tenants = loaded;
+            unavailable = false;
         }
-        catch { }
-    }
-
-    private void OnTenantChanged()
-    {
-        if (Guid.TryParse(_selectedTenant, out var tid))
+        catch (OperationCanceledException) when (request.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            TenantProvider.TenantId = tid;
-            Snackbar.Add($"Aktywny tenant: {tid}", Severity.Info);
-            Nav.NavigateTo(Nav.Uri, forceLoad: true);
+            if (request == tenantRequest) unavailable = true;
+        }
+        finally
+        {
+            if (request == tenantRequest) tenantRequest = null;
         }
     }
 
-    private void OnTenantChangedValueChanged(string value)
+    private void Navigated(object? sender, LocationChangedEventArgs args)
     {
-        _selectedTenant = value;
-        OnTenantChanged();
+        if (disposed) return;
+        _ = InvokeAsync(async () =>
+        {
+            menuOpen = false;
+            StateHasChanged();
+            await LoadTenantsAsync();
+            if (!disposed) StateHasChanged();
+        });
     }
 
-    private void OpenTenantDialog()
+    private void ChangeTenant(ChangeEventArgs args)
     {
-        var newId = Guid.NewGuid();
-        _tenants.Add(new TenantVm { Id = newId, Name = $"Tenant {newId.ToString()[..8]}" });
-        _selectedTenant = newId.ToString();
-        OnTenantChanged();
+        if (Guid.TryParse(args.Value?.ToString(), out var id) && tenants.Any(row => row.Id == id))
+            Tenant.TenantId = id;
     }
 
-    private sealed class TenantVm { public Guid Id { get; set; } public string Name { get; set; } = string.Empty; }
+    private void Changed()
+    {
+        if (!disposed) _ = InvokeAsync(StateHasChanged);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        disposed = true;
+        Tenant.Changed -= Changed;
+        Navigation.LocationChanged -= Navigated;
+        if (tenantRequest is not null) await tenantRequest.CancelAsync();
+    }
 }

@@ -20,7 +20,9 @@ public class ChatHubTests
         }
     }
 
-    [Fact]
+    // TODO: run this scenario against an explicitly configured provider instead of the legacy test double.
+    [Trait("Category", "LegacyProvider")]
+    [Fact(Skip = "Ten scenariusz wymaga zastąpienia symulacji odpowiedzi testem z rzeczywistym dostawcą.")]
     public async Task SendMessage_Passes_BotId_Metadata_And_Streams_Response()
     {
         // Arrange

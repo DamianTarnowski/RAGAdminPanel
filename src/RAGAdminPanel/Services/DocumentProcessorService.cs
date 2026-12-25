@@ -1,3 +1,4 @@
+using RAGAdminPanel.Fragments;
 using RAGAdminPanel.Models;
 using Microsoft.AspNetCore.Components.Forms;
 using System.Diagnostics;
@@ -7,7 +8,6 @@ using UglyToad.PdfPig.DocumentLayoutAnalysis.TextExtractor;
 using DocumentFormat.OpenXml.Packaging;
 using DocumentFormat.OpenXml.Wordprocessing;
 using HtmlAgilityPack;
-using System.Text.RegularExpressions;
 
 namespace RAGAdminPanel.Services;
 
@@ -87,12 +87,15 @@ public class DocumentProcessorService : IDocumentProcessorService
                     ["contentType"] = file.ContentType,
                     ["extractedAt"] = DateTime.UtcNow,
                     ["charactersCount"] = extractedText.Length,
-                    ["linesCount"] = extractedText.Split('\n').Length
+                    ["linesCount"] = extractedText.AsSpan().Count('\n') + 1
                 }
             };
 
             // Podziel na chunki
-            var chunks = await _chunkingService.ChunkTextAsync(extractedText, options, cancellationToken);
+            var split = await _chunkingService.TryChunkTextAsync(extractedText, options, cancellationToken);
+            if (split is SplitRefusal rejected) return DocumentProcessingResult.Failed(rejected.Message);
+            if (split is not PreparedChunks ready) return DocumentProcessingResult.Failed("Nie udało się podzielić tekstu.");
+            var chunks = ready.Chunks;
             
             // Przypisz chunki do dokumentu
             for (int i = 0; i < chunks.Count; i++)
@@ -128,6 +131,7 @@ public class DocumentProcessorService : IDocumentProcessorService
 
             return DocumentProcessingResult.Successful(document, stopwatch.Elapsed);
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Błąd podczas przetwarzania pliku {FileName}", file.Name);
@@ -140,9 +144,8 @@ public class DocumentProcessorService : IDocumentProcessorService
         DocumentProcessingOptions? options = null,
         CancellationToken cancellationToken = default)
     {
-        var stopwatch = Stopwatch.StartNew();
         options ??= new DocumentProcessingOptions();
-        
+
         try
         {
             if (!File.Exists(filePath))
@@ -151,6 +154,7 @@ public class DocumentProcessorService : IDocumentProcessorService
             }
 
             var fileInfo = new FileInfo(filePath);
+            if (fileInfo.Length > 50 * 1024 * 1024) return DocumentProcessingResult.Failed("Plik przekracza 50 MiB.");
             var fileName = fileInfo.Name;
             
             if (!IsFileSupported(fileName))
@@ -161,8 +165,18 @@ public class DocumentProcessorService : IDocumentProcessorService
             // Wczytaj i przetworz plik
             var extractedText = await ExtractTextFromFileAsync(filePath, cancellationToken);
             
-            return await ProcessTextAsync(extractedText, Path.GetFileNameWithoutExtension(fileName), options, cancellationToken);
+            var result = await ProcessTextAsync(extractedText, Path.GetFileNameWithoutExtension(fileName), options, cancellationToken);
+            if (result.Document is { } document)
+            {
+                document.SourcePath = fileName;
+                document.FileType = DocumentExtensions.GetFileType(fileName).ToString();
+                document.FileSizeBytes = fileInfo.Length;
+                document.Metadata["source"] = "file";
+                document.Metadata["originalFileName"] = fileName;
+            }
+            return result;
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Błąd podczas przetwarzania pliku {FilePath}", filePath);
@@ -196,13 +210,16 @@ public class DocumentProcessorService : IDocumentProcessorService
                 {
                     ["processedAt"] = DateTime.UtcNow,
                     ["charactersCount"] = text.Length,
-                    ["linesCount"] = text.Split('\n').Length,
+                    ["linesCount"] = text.AsSpan().Count('\n') + 1,
                     ["source"] = "direct_text"
                 }
             };
 
             // Podziel na chunki
-            var chunks = await _chunkingService.ChunkTextAsync(text, options, cancellationToken);
+            var split = await _chunkingService.TryChunkTextAsync(text, options, cancellationToken);
+            if (split is SplitRefusal rejected) return DocumentProcessingResult.Failed(rejected.Message);
+            if (split is not PreparedChunks ready) return DocumentProcessingResult.Failed("Nie udało się podzielić tekstu.");
+            var chunks = ready.Chunks;
             
             // Przypisz chunki do dokumentu
             for (int i = 0; i < chunks.Count; i++)
@@ -233,6 +250,7 @@ public class DocumentProcessorService : IDocumentProcessorService
             stopwatch.Stop();
             return DocumentProcessingResult.Successful(document, stopwatch.Elapsed);
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Błąd podczas przetwarzania tekstu");
@@ -242,7 +260,7 @@ public class DocumentProcessorService : IDocumentProcessorService
 
     public async Task<string> ExtractTextAsync(IBrowserFile file, CancellationToken cancellationToken = default)
     {
-        using var stream = file.OpenReadStream(maxAllowedSize: 50 * 1024 * 1024);
+        await using var stream = file.OpenReadStream(maxAllowedSize: 50 * 1024 * 1024, cancellationToken: cancellationToken);
         
         var fileType = DocumentExtensions.GetFileType(file.Name);
         
@@ -272,12 +290,33 @@ public class DocumentProcessorService : IDocumentProcessorService
         DocumentProcessingOptions options,
         CancellationToken cancellationToken = default)
     {
-        // Wyczyść istniejące chunki
-        document.Chunks.Clear();
-        document.UpdatedAt = DateTime.UtcNow;
-        
-        // Przetwórz ponownie
-        return await ProcessTextAsync(document.Content, document.Title, options, cancellationToken);
+        // Build a replacement independently. A refusal or cancellation leaves
+        // the original, its stable identity and its current index untouched.
+        var request = options;
+        if (string.IsNullOrWhiteSpace(request.EmbeddingProviderOverride) &&
+            document.Metadata.TryGetValue("embeddingProviderOverride", out var provider) &&
+            !string.IsNullOrWhiteSpace(provider?.ToString()))
+            request = request with { EmbeddingProviderOverride = provider.ToString() };
+
+        var result = await ProcessTextAsync(document.Content, document.Title, request, cancellationToken);
+        if (result.Document is not { } replacement) return result;
+        replacement.Id = document.Id;
+        replacement.FileType = document.FileType;
+        replacement.SourcePath = document.SourcePath;
+        replacement.FileSizeBytes = document.FileSizeBytes;
+        replacement.CreatedAt = document.CreatedAt;
+        var processedAt = replacement.UpdatedAt;
+        replacement.UpdatedAt = document.UpdatedAt;
+        replacement.Metadata = new(document.Metadata)
+        {
+            ["processedAt"] = processedAt,
+            ["charactersCount"] = replacement.Content.Length,
+            ["linesCount"] = replacement.Content.AsSpan().Count('\n') + 1
+        };
+        if (!string.IsNullOrWhiteSpace(request.EmbeddingProviderOverride))
+            replacement.Metadata["embeddingProviderOverride"] = request.EmbeddingProviderOverride;
+        foreach (var part in replacement.Chunks) part.DocumentId = document.Id;
+        return result;
     }
 
     #region Private Methods
@@ -299,21 +338,27 @@ public class DocumentProcessorService : IDocumentProcessorService
 
     private async Task<string> ExtractFromPdfAsync(Stream stream, CancellationToken cancellationToken)
     {
+        // Browser-backed streams support asynchronous reads only.
+        using var buffer = new MemoryStream();
+        await stream.CopyToAsync(buffer, cancellationToken);
+        buffer.Position = 0;
         return await Task.Run(() =>
         {
             try
             {
-                using var document = PdfDocument.Open(stream);
+                using var document = PdfDocument.Open(buffer);
                 var textBuilder = new StringBuilder();
                 
                 foreach (var page in document.GetPages())
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     var text = ContentOrderTextExtractor.GetText(page);
                     textBuilder.AppendLine(text);
                 }
                 
-                return CleanExtractedText(textBuilder.ToString());
+                return textBuilder.ToString().TrimEnd('\r', '\n');
             }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Błąd podczas ekstraktowania tekstu z PDF");
@@ -341,28 +386,24 @@ public class DocumentProcessorService : IDocumentProcessorService
 
                 var textBuilder = new StringBuilder();
 
-                // Ekstraktuj tekst z wszystkich paragrafów
-                foreach (var paragraph in body.Elements<Paragraph>())
+                foreach (var block in body.ChildElements)
                 {
-                    var paragraphText = paragraph.InnerText;
-                    if (!string.IsNullOrWhiteSpace(paragraphText))
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (block is Paragraph paragraph)
+                        textBuilder.AppendLine(paragraph.InnerText);
+                    else if (block is Table table)
                     {
-                        textBuilder.AppendLine(paragraphText);
+                        foreach (var row in table.Elements<TableRow>())
+                        {
+                            cancellationToken.ThrowIfCancellationRequested();
+                            textBuilder.AppendLine(string.Join(" | ", row.Elements<TableCell>().Select(cell => cell.InnerText)));
+                        }
                     }
                 }
 
-                // Ekstraktuj tekst z tabel
-                foreach (var table in body.Elements<Table>())
-                {
-                    foreach (var row in table.Elements<TableRow>())
-                    {
-                        var rowTexts = row.Elements<TableCell>().Select(cell => cell.InnerText);
-                        textBuilder.AppendLine(string.Join(" | ", rowTexts));
-                    }
-                }
-
-                return CleanExtractedText(textBuilder.ToString());
+                return textBuilder.ToString().TrimEnd('\r', '\n');
             }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Błąd podczas ekstraktowania tekstu z DOCX");
@@ -371,57 +412,50 @@ public class DocumentProcessorService : IDocumentProcessorService
         }, cancellationToken);
     }
 
-    private async Task<string> ExtractFromTextAsync(Stream stream, CancellationToken cancellationToken)
+    private static async Task<string> ExtractFromTextAsync(Stream stream, CancellationToken cancellationToken)
     {
-        using var reader = new StreamReader(stream, Encoding.UTF8);
-        var text = await reader.ReadToEndAsync(cancellationToken);
-        return CleanExtractedText(text);
+        using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+        return await reader.ReadToEndAsync(cancellationToken);
     }
 
-    private async Task<string> ExtractFromHtmlAsync(Stream stream, CancellationToken cancellationToken)
+    private static async Task<string> ExtractFromHtmlAsync(Stream stream, CancellationToken cancellationToken)
     {
-        return await Task.Run(async () =>
+        using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+        var html = await reader.ReadToEndAsync(cancellationToken);
+        var doc = new HtmlDocument();
+        doc.LoadHtml(html);
+        var result = new StringBuilder();
+        Stack<(HtmlNode Node, bool Closing)> stack = new();
+        stack.Push((doc.DocumentNode, false));
+
+        // Neither the parser's InnerText nor simple whitespace compression
+        // preserves a separator between adjacent paragraphs or table cells.
+        while (stack.TryPop(out var entry))
         {
-            try
+            cancellationToken.ThrowIfCancellationRequested();
+            var node = entry.Node;
+            if (node.Name is "script" or "head" or "style" or "template" || node.NodeType == HtmlNodeType.Comment)
+                continue;
+            if (node is HtmlTextNode text)
             {
-                using var reader = new StreamReader(stream, Encoding.UTF8);
-                var html = await reader.ReadToEndAsync(cancellationToken);
-                
-                var doc = new HtmlDocument();
-                doc.LoadHtml(html);
-                
-                // Usuń skrypty i style
-                doc.DocumentNode.Descendants()
-                    .Where(n => n.Name == "script" || n.Name == "style")
-                    .ToList()
-                    .ForEach(n => n.Remove());
-                
-                var text = doc.DocumentNode.InnerText;
-                return CleanExtractedText(text);
+                result.Append(HtmlEntity.DeEntitize(text.Text));
+                continue;
             }
-            catch (Exception ex)
+            if (node.Name is "p" or "div" or "section" or "article" or "header" or "footer"
+                or "li" or "br" or "tr" or "h1" or "h2" or "h3" or "h4" or "h5" or "h6")
             {
-                _logger.LogError(ex, "Błąd podczas ekstraktowania tekstu z HTML");
-                throw new InvalidOperationException("Nie udało się przetworzyć pliku HTML", ex);
+                if (result.Length > 0 && result[^1] != '\n') result.Append('\n');
             }
-        }, cancellationToken);
-    }
-
-    private static string CleanExtractedText(string text)
-    {
-        if (string.IsNullOrWhiteSpace(text))
-            return "";
-        
-        // Usuń nadmiarowe białe znaki
-        text = Regex.Replace(text, @"\s+", " ");
-        
-        // Usuń nadmiarowe nowe linie
-        text = Regex.Replace(text, @"\n\s*\n", "\n\n");
-        
-        // Trim i normalizuj
-        text = text.Trim();
-        
-        return text;
+            else if (node.Name is "td" or "th" && !entry.Closing && result.Length > 0 && result[^1] != '\n')
+            {
+                result.Append('\t');
+            }
+            if (entry.Closing) continue;
+            stack.Push((node, true));
+            for (var child = node.LastChild; child is not null; child = child.PreviousSibling)
+                stack.Push((child, false));
+        }
+        return result.ToString().Trim();
     }
 
     private async Task GenerateEmbeddingsForDocument(Models.Document document, CancellationToken cancellationToken)
@@ -430,12 +464,12 @@ public class DocumentProcessorService : IDocumentProcessorService
         IEmbeddingService provider = _embeddingService;
         if (document.Metadata.TryGetValue("embeddingProviderOverride", out var provObj) && provObj is string provOv && !string.IsNullOrWhiteSpace(provOv))
         {
-            provider = _embeddingResolver.Get(provOv);
+            provider = await _embeddingResolver.GetAsync(provOv, cancellationToken);
         }
         else
         {
-            var prefs = await _settingsService.GetEmbeddingPreferencesAsync();
-            provider = _embeddingResolver.Get(prefs.Provider);
+            var prefs = await _settingsService.GetEmbeddingPreferencesAsync(cancellationToken: cancellationToken);
+            provider = await _embeddingResolver.GetAsync(prefs.Provider, cancellationToken);
         }
         var providerInfo = provider.GetProviderInfo();
         
@@ -445,7 +479,10 @@ public class DocumentProcessorService : IDocumentProcessorService
         var chunkContents = document.Chunks.Select(c => c.Content).ToList();
         var embeddings = await provider.GenerateEmbeddingsAsync(chunkContents, cancellationToken);
         
-        for (int i = 0; i < document.Chunks.Count && i < embeddings.Count; i++)
+        if (embeddings.Count != document.Chunks.Count || embeddings.Any(vector => vector.IsEmpty))
+            throw new InvalidDataException("Dostawca zwrócił niekompletny zestaw wektorów.");
+
+        for (int i = 0; i < document.Chunks.Count; i++)
         {
             var vec = embeddings[i].Span.ToArray();
             // Jeśli provider zwróci >1536 (np. 3072), przytnij do 1536 (Matryoshka)

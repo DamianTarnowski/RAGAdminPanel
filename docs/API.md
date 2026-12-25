@@ -1,5 +1,7 @@
 # 📚 API Documentation
 
+**Materiał archiwalny.** Ta notatka opisuje wcześniejszy etap projektu. Zobacz [aktualną dokumentację](README.md) i [zakres weryfikacji](TESTS.md).
+
 ## 🎯 Overview
 Publiczne interfejsy serwisów: dokumenty, wyszukiwanie semantyczne, generowanie odpowiedzi LLM, RAG orchestrator. Dodano reranking `LLM`/`Cohere` oraz integrację Neo4j przez `IGraphDatabaseService` (UI korzysta bezpośrednio).
 

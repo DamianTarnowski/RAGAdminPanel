@@ -12,7 +12,7 @@
 <PageTitle>Testowanie</PageTitle>
 
 <MudText Typo="Typo.h3" GutterBottom="true">
-    <MudIcon Icon="Icons.Material.Filled.Science" /> Testowanie Systemu RAG
+    <MudIcon Icon="@Icons.Material.Filled.Science" /> Testowanie Systemu RAG
 </MudText>
 <MudText Typo="Typo.subtitle1" Class="mb-4">
     Kompleksowe testowanie funkcjonalności RAG: embeddingi, wyszukiwanie, generowanie odpowiedzi
@@ -22,7 +22,7 @@
     <MudItem xs="12" md="6">
         <MudPaper Class="pa-4" Elevation="4">
             <MudText Typo="Typo.h6" GutterBottom="true">
-                <MudIcon Icon="Icons.Material.Filled.Psychology" /> Test Embeddingów
+                <MudIcon Icon="@Icons.Material.Filled.Psychology" /> Test Embeddingów
             </MudText>
             
             <MudTextField @bind-Value="_embeddingTestText"
@@ -37,7 +37,7 @@
             
             <MudButton Variant="Variant.Filled" 
                       Color="Color.Primary" 
-                      StartIcon="Icons.Material.Filled.Transform"
+                      StartIcon="@Icons.Material.Filled.Transform"
                       OnClick="TestEmbedding"
                       FullWidth="true">
                 @if (_isTestingEmbedding)
@@ -79,7 +79,7 @@
     <MudItem xs="12" md="6">
         <MudPaper Class="pa-4" Elevation="4">
             <MudText Typo="Typo.h6" GutterBottom="true">
-                <MudIcon Icon="Icons.Material.Filled.Compare" /> Test Podobieństwa
+                <MudIcon Icon="@Icons.Material.Filled.Compare" /> Test Podobieństwa
             </MudText>
             
             <MudTextField @bind-Value="_similarityText1"
@@ -104,7 +104,7 @@
             
             <MudButton Variant="Variant.Filled" 
                       Color="Color.Secondary" 
-                      StartIcon="Icons.Material.Filled.Functions"
+                      StartIcon="@Icons.Material.Filled.Functions"
                       OnClick="TestSimilarity"
                       FullWidth="true">
                 @if (_isTestingSimilarity)
@@ -135,7 +135,7 @@
 
 <MudPaper Class="pa-4 mt-4" Elevation="4">
     <MudText Typo="Typo.h6" GutterBottom="true">
-        <MudIcon Icon="Icons.Material.Filled.QuestionAnswer" /> Test Kompletnego RAG
+        <MudIcon Icon="@Icons.Material.Filled.QuestionAnswer" /> Test Kompletnego RAG
     </MudText>
     
     <MudGrid>
@@ -171,7 +171,7 @@
         <MudItem xs="12" md="4" Class="d-flex align-center">
             <MudButton Variant="Variant.Filled" 
                       Color="Color.Tertiary" 
-                      StartIcon="Icons.Material.Filled.Send"
+                      StartIcon="@Icons.Material.Filled.Send"
                       OnClick="TestCompleteRAG"
                       FullWidth="true">
                 @if (_isTestingRAG)
@@ -199,7 +199,7 @@
                     <MudCardHeader>
                         <CardHeaderContent>
                             <MudText Typo="Typo.h6">
-                                <MudIcon Icon="Icons.Material.Filled.Search" /> Znalezione dokumenty
+                                <MudIcon Icon="@Icons.Material.Filled.Search" /> Znalezione dokumenty
                             </MudText>
                         </CardHeaderContent>
                     </MudCardHeader>
@@ -232,7 +232,7 @@
                     <MudCardHeader>
                         <CardHeaderContent>
                             <MudText Typo="Typo.h6">
-                                <MudIcon Icon="Icons.Material.Filled.AutoAwesome" /> Wygenerowana odpowiedź
+                                <MudIcon Icon="@Icons.Material.Filled.AutoAwesome" /> Wygenerowana odpowiedź
                             </MudText>
                         </CardHeaderContent>
                     </MudCardHeader>
@@ -271,7 +271,7 @@
 
 <MudPaper Class="pa-4 mt-4" Elevation="4">
     <MudText Typo="Typo.h6" GutterBottom="true">
-        <MudIcon Icon="Icons.Material.Filled.Assessment" /> Historia Testów
+        <MudIcon Icon="@Icons.Material.Filled.Assessment" /> Historia Testów
     </MudText>
     
     <MudDataGrid T="TestResult" Items="@_testHistory" SortMode="@SortMode.Single">
@@ -289,7 +289,7 @@
             <PropertyColumn Property="x => x.Timestamp" Title="Kiedy" Format="HH:mm:ss" />
             <TemplateColumn>
                 <CellTemplate>
-                    <MudIconButton Icon="Icons.Material.Filled.Delete" 
+                    <MudIconButton Icon="@Icons.Material.Filled.Delete"
                                   Size="Size.Small" 
                                   Color="Color.Error"
                                   OnClick="() => RemoveTestResult(context.Item)" />
@@ -369,7 +369,6 @@
         finally
         {
             _isTestingEmbedding = false;
-            StateHasChanged();
         }
     }
 
@@ -423,7 +422,6 @@
         finally
         {
             _isTestingSimilarity = false;
-            StateHasChanged();
         }
     }
 
@@ -518,13 +516,13 @@
             _ragTestResult = new RAGTestResult
             {
                 Query = _ragTestQuery,
-                RetrievedDocuments = response.SearchResults.Results.Select(r => new RetrievedDocument
+                RetrievedDocuments = (response.SearchResults?.Results ?? []).Select(r => new RetrievedDocument
                 {
                     Title = r.DocumentTitle,
                     Content = r.Content,
                     Similarity = r.RerankScore ?? r.SimilarityScore
                 }).ToList(),
-                GeneratedAnswer = response.Response,
+                GeneratedAnswer = response.Response ?? string.Empty,
                 RetrievalTime = (int)response.Performance.SearchTime.TotalMilliseconds,
                 GenerationTime = (int)response.Performance.LLMGenerationTime.TotalMilliseconds
             };
@@ -579,7 +577,6 @@
         finally
         {
             _isTestingRAG = false;
-            StateHasChanged();
         }
     }
 

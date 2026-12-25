@@ -1,38 +1,31 @@
-﻿<Project Sdk="Microsoft.NET.Sdk.Web">
-
+<Project Sdk="Microsoft.NET.Sdk.Web">
   <PropertyGroup>
-    <TargetFramework>net9.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <UserSecretsId>c7ab3b10-b3a8-4cc8-bb21-92a788b9dc86</UserSecretsId>
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.SemanticKernel" Version="1.32.0" />
-    <PackageReference Include="Microsoft.SemanticKernel.Connectors.OpenAI" Version="1.32.0" />
-    <PackageReference Include="Microsoft.SemanticKernel.Connectors.Postgres" Version="1.32.0-alpha" />
-    <PackageReference Include="Microsoft.Extensions.VectorData.Abstractions" Version="9.0.0-preview.1.24523.1" />
-    
-    <!-- Entity Framework + PostgreSQL -->
-    <PackageReference Include="Microsoft.EntityFrameworkCore.Tools" Version="9.0.0" />
-    <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="9.0.0" />
-    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="9.0.1" />
-    <PackageReference Include="Pgvector.EntityFrameworkCore" Version="0.2.1" />
-    
-    <PackageReference Include="SmartComponents.LocalEmbeddings.SemanticKernel" Version="0.1.0-preview10148" />
-    <PackageReference Include="MudBlazor" Version="7.8.0" />
-    <PackageReference Include="Markdig" Version="0.37.0" />
-    
-    <!-- Neo4j Graph Database -->
-    <PackageReference Include="Neo4j.Driver" Version="5.26.0" />
-    <PackageReference Include="Neo4j.Driver.Simple" Version="5.26.0" />
-    
-    <!-- Document Processing Libraries -->
-    <PackageReference Include="PdfPig" Version="0.1.9" />
-    <PackageReference Include="DocumentFormat.OpenXml" Version="3.1.0" />
-    <PackageReference Include="HtmlAgilityPack" Version="1.11.65" />
-    <!-- SignalR client -->
-    <PackageReference Include="Microsoft.AspNetCore.SignalR.Client" Version="9.0.0" />
+    <ProjectReference Include="../RAGAdminPanel.Fragments/RAGAdminPanel.Fragments.csproj" />
+    <InternalsVisibleTo Include="RAGAdminPanel.Tests" />
   </ItemGroup>
 
+  <ItemGroup>
+    <PackageReference Include="Microsoft.SemanticKernel" Version="1.83.0" />
+    <PackageReference Include="Microsoft.SemanticKernel.Connectors.OpenAI" Version="1.83.0" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" Version="11.0.1" />
+    <PackageReference Include="SmartComponents.LocalEmbeddings" Version="0.1.0-preview10148" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Tools" Version="11.0.1" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="11.0.1" PrivateAssets="all" />
+    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="11.0.0" />
+    <PackageReference Include="Pgvector.EntityFrameworkCore" Version="0.3.0" />
+
+    <PackageReference Include="MudBlazor" Version="9.17.0" />
+    <PackageReference Include="Markdig" Version="1.8.0" />
+    <PackageReference Include="Neo4j.Driver" Version="5.28.4" />
+    <PackageReference Include="PdfPig" Version="0.1.16" />
+    <PackageReference Include="DocumentFormat.OpenXml" Version="3.5.1" />
+    <PackageReference Include="HtmlAgilityPack" Version="1.13.2" />
+    <PackageReference Include="Microsoft.AspNetCore.SignalR.Client" Version="11.0.1" />
+  </ItemGroup>
 </Project>

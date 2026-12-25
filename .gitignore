@@ -361,3 +361,9 @@ MigrationBackup/
 
 # Fody - auto-generated XML schema
 FodyWeavers.xsd
+
+# Per-machine settings and reproducible local outputs
+appsettings.Local.json
+artifacts/
+TestResults/
+/scores.json

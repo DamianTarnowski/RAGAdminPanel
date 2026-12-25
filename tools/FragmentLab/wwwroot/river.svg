@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="318" height="120" viewBox="0 0 318 120" fill="none">
+  <title>Zimorodek nad rozlewiskiem</title>
+  <defs>
+    <linearGradient id="sun" x1="0" x2=".1" y1="0" y2="1">
+      <stop stop-color="#f8c46f"/><stop offset="1" stop-color="#f4e3a9"/>
+    </linearGradient>
+    <path id="reed" d="M0 0Q-3-21-19-40Q-14-19 0 0Z"/>
+    <path id="tip" d="M0 0C-5 0-5-25-1-26C3-27 4 0 0 0Z"/>
+  </defs>
+  <circle cx="169" cy="61" r="52" fill="url(#sun)" />
+  <path d="M93 60h65M82 64h63M203 74h41M207 79h42" stroke="#f8f6ec" stroke-width="2.5"/>
+  <path d="M84 101L132 75L157 89L186 70L222 90L252 74L292 104Z" fill="#c6d9bb"/>
+  <path d="M42 111L116 95L154 106L199 81L256 98L298 111Z" fill="#96bfa9"/>
+  <path d="M40 107H292V119H40Z" fill="#f8f6ec"/>
+  <path d="M23 110h269m-258 4h57m32 0h62m-24 4h21m27-4h52" stroke="#4d806a" stroke-width="1.5" stroke-linecap="round"/>
+  <path d="M47 110Q52 80 37 60M59 109Q68 80 63 47M75 109Q85 79 101 68M251 110Q251 61 264 25M269 110Q271 70 284 51M237 109Q234 83 230 75M277 109Q289 81 307 65" stroke="#295546" stroke-width="1.6"/>
+  <g fill="#285449">
+    <use href="#tip" transform="translate(63 52)rotate(-5)scale(.78)"/>
+    <use href="#tip" transform="translate(39 63)rotate(-21)scale(.69)"/>
+    <use href="#tip" transform="translate(282 56)rotate(18)scale(.87)"/>
+    <use href="#tip" transform="translate(262 33)rotate(16)scale(.98)"/>
+    <use href="#reed" transform="translate(57 110)rotate(-10)scale(.68)"/>
+    <use href="#reed" transform="translate(49 110)rotate(-17)scale(.93)"/>
+    <use href="#reed" transform="translate(62 111)rotate(48)scale(1.05)"/>
+    <use href="#reed" transform="translate(252 110)rotate(4)scale(1.24)"/>
+    <use href="#reed" transform="translate(259 110)rotate(37)scale(1.16)"/>
+    <use href="#reed" transform="translate(271 110)rotate(59)scale(1.07)"/>
+  </g>
+  <g fill="#618854">
+    <use href="#reed" transform="translate(61 110)rotate(8)scale(1.08)"/>
+    <use href="#reed" transform="translate(75 110)rotate(79)scale(.92)"/>
+    <use href="#reed" transform="translate(252 110)rotate(32)scale(1.5)"/>
+    <use href="#reed" transform="translate(272 110)rotate(-11)scale(1.22)"/>
+    <use href="#reed" transform="translate(286 110)rotate(55)scale(.87)"/>
+  </g>
+  <path d="M92 103L135 88L168 86L211 93L234 85L216 98L199 99L163 91L135 94L119 101Z" fill="#4a4634"/>
+  <path d="M150 91L124 77L127 85L139 91M200 95L208 85L204 96" fill="#4a4634"/>
+  <path d="M158 76L152 87L143 89M166 78L163 87L157 90" stroke="#aa501d" stroke-width="2.6" stroke-linecap="round"/>
+  <path d="M183 62L210 84L188 79L193 84L171 71Z" fill="#124b59"/>
+  <path d="M163 39C178 40 186 53 198 76C188 74 178 79 165 80C148 82 136 69 137 52Q137 39 163 39Z" fill="#de7326"/>
+  <path d="M144 51Q143 69 155 79Q132 70 137 50Z" fill="#ffb553"/>
+  <path d="M161 42C180 41 187 55 194 64L202 77L170 69Q152 62 161 42Z" fill="#0b6670"/>
+  <path d="M159 51Q179 53 197 73C183 72 163 65 159 51Z" fill="#123d49"/>
+  <path d="M159 48Q182 49 197 68Q178 54 159 55Z" fill="#43aeaa"/>
+  <path d="M138 42L137 60Q140 65 149 64L156 46L160 51L173 42L148 36Z" fill="#fffbed"/>
+  <path d="M124 37Q130 16 153 22Q165 21 180 38L169 38L177 42L158 44L148 39L136 48Z" fill="#11505a"/>
+  <path d="M126 32Q142 18 153 22Q165 26 171 31Q148 27 126 36Z" fill="#228b8b"/>
+  <path d="M127 38L158 33L151 42L134 46Z" fill="#d7782e"/>
+  <path d="M84 37L133 34L135 40Z" fill="#152e2d"/>
+  <path d="M91 38L131 39L132 42Z" fill="#b35422"/>
+  <circle cx="137" cy="34" r="3.9" fill="#102c2c"/><circle cx="138" cy="33" r="1.1" fill="#fff"/>
+  <path d="M142 25l4-1m6 1 4 1m3 2 4 1m5 28 5 2m4 2 4 2m-13-3 3 2" stroke="#91dacb" stroke-width="1.5" stroke-linecap="round"/>
+  <path d="M92 22Q97 21 100 25Q102 21 107 20M73 33Q76 32 78 34Q79 31 82 31" stroke="#285449" stroke-width="1.4" stroke-linecap="round"/>
+</svg>

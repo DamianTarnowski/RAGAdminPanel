@@ -1,4 +1,6 @@
-## RAG – aktualny pipeline
+# Wcześniejszy opis przetwarzania zapytań
+
+**Materiał archiwalny.** Obecne zasady podziału, filtrowania i rankingu opisano w [przewodniku po źródłach](SOURCE_RANGES.md).
 
 ### 1) Pre‑analysis (LLM Query Analysis / Rewrite)
 - Wejście: zapytanie użytkownika; w trybie konwersacyjnym dodatkowo ostatnie 5 wiadomości użytkownika.

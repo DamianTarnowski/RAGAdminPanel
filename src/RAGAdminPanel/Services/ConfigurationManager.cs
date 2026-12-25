@@ -14,19 +14,19 @@ public class ConfigurationManager : IConfigurationManager
     private readonly ISettingsService _settingsService;
     private readonly ILogger<ConfigurationManager> _logger;
     
-    // Cache dla często używanych konfiguracji
-    private readonly ConcurrentDictionary<string, ProviderConfiguration> _providerCache = new();
-    private readonly TimeSpan _cacheExpiry = TimeSpan.FromMinutes(5);
-    private DateTime _lastCacheUpdate = DateTime.MinValue;
+    private readonly ITenantProvider _tenant;
+    private readonly ConcurrentDictionary<(Guid Tenant, string Name), (ProviderConfiguration Value, long ReadAt)> _providerCache = new();
+    private static readonly TimeSpan CacheExpiry = TimeSpan.FromMinutes(5);
 
     public ConfigurationManager(
         IOptions<RAGConfiguration> ragConfig,
         ISettingsService settingsService,
-        ILogger<ConfigurationManager> logger)
+        ILogger<ConfigurationManager> logger, ITenantProvider? tenant = null)
     {
         _ragConfig = ragConfig.Value;
         _settingsService = settingsService;
         _logger = logger;
+        _tenant = tenant ?? new TenantProvider();
     }
 
     private static string NormalizeProviderName(string providerName)
@@ -51,6 +51,7 @@ public class ConfigurationManager : IConfigurationManager
 
     public async Task<ProviderConfiguration> GetProviderConfigAsync(string providerName, CancellationToken cancellationToken = default)
     {
+        var tenantId = _tenant.TenantId;
         var normalizedProviderName = NormalizeProviderName(providerName);
         // Specjalny alias: "llm" oznacza aktywnego providera czatu
         if (normalizedProviderName == "llm")
@@ -58,21 +59,14 @@ public class ConfigurationManager : IConfigurationManager
             var activeChat = await GetActiveChatProviderAsync(cancellationToken);
             normalizedProviderName = NormalizeProviderName(activeChat);
         }
-        var cacheKey = $"provider_{normalizedProviderName}";
-        
-        // Sprawdź cache
-        if (_providerCache.TryGetValue(cacheKey, out var cached) && 
-            DateTime.Now - _lastCacheUpdate < _cacheExpiry)
-        {
-            return cached;
-        }
+        var cacheKey = (tenantId, normalizedProviderName);
+        if (_providerCache.TryGetValue(cacheKey, out var cached) &&
+            TimeProvider.System.GetElapsedTime(cached.ReadAt) < CacheExpiry)
+            return cached.Value;
 
         var config = await BuildProviderConfigAsync(normalizedProviderName, cancellationToken);
-        
-        // Aktualizuj cache
-        _providerCache[cacheKey] = config;
-        _lastCacheUpdate = DateTime.Now;
-        
+        if (_tenant.TenantId == tenantId)
+            _providerCache[cacheKey] = (config, TimeProvider.System.GetTimestamp());
         return config;
     }
 
@@ -492,9 +486,5 @@ public class ConfigurationManager : IConfigurationManager
         return readyProviders;
     }
 
-    private void ClearCache()
-    {
-        _providerCache.Clear();
-        _lastCacheUpdate = DateTime.MinValue;
-    }
+    public void Invalidate() => _providerCache.Clear();
 }

@@ -1,5 +1,7 @@
 # 🔧 Development Guide
 
+**Materiał archiwalny.** Ta notatka opisuje wcześniejszy etap projektu. Zobacz [aktualną dokumentację](README.md) i [zakres weryfikacji](TESTS.md).
+
 ## 🎯 Overview
 
 This guide covers setting up the development environment, contributing guidelines, testing strategies, and debugging techniques for the RAG system.

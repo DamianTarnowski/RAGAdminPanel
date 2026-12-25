@@ -87,28 +87,28 @@
                                           <MudSelectItem Value="@("openrouter")">OpenRouter</MudSelectItem>
                                           <MudSelectItem Value="@("custom-openai")">Custom OpenAI-compatible</MudSelectItem>
                                     </MudSelect>
-                                     <MudTextField Label="Model" @bind-Value="_cfg.LlmModel" Dense="true" Style="min-width:280px" />
+                                     <MudTextField Label="Model" @bind-Value="_cfg.LlmModel" Margin="Margin.Dense" Style="min-width:280px" />
                                      <MudSelect T="string" Label="Model (lista)" @bind-Value="_cfg.LlmModel" Dense="true" Style="min-width:260px">
                                          @foreach (var m in GetModelsForProvider((_cfg.LlmProvider ?? string.Empty) switch { "azure-openai" => "AzureOpenAI", "gemini" => "GoogleGemini", "openai" => "OpenAI", "anthropic" => "Anthropic", "xai" => "xAI", "cohere" => "Cohere", "ollama" => "Ollama", "openrouter" => "OpenRouter", _ => "OpenAI" }))
                                          {
                                              <MudSelectItem T="string" Value="@m.Value">@m.Label</MudSelectItem>
                                          }
                                      </MudSelect>
-                                    <MudNumericField T="double?" Label="Temperature" @bind-Value="_cfg.Temperature" Min="0" Max="2" Step="0.1" Dense="true" Style="width:160px" />
-                                    <MudNumericField T="int?" Label="Max tokens" @bind-Value="_cfg.MaxTokens" Min="32" Max="32000" Step="100" Dense="true" Style="width:160px" />
+                                    <MudNumericField T="double?" Label="Temperature" @bind-Value="_cfg.Temperature" Min="0" Max="2" Step="0.1" Margin="Margin.Dense" Style="width:160px" />
+                                    <MudNumericField T="int?" Label="Max tokens" @bind-Value="_cfg.MaxTokens" Min="32" Max="32000" Step="100" Margin="Margin.Dense" Style="width:160px" />
                                 </MudStack>
                                 @if (string.Equals(_cfg.LlmProvider, "custom-openai", StringComparison.OrdinalIgnoreCase))
                                 {
                                     <MudStack Row="true" Spacing="2">
-                                        <MudTextField Label="Base URL" @bind-Value="_cfg.LlmBaseUrl" Dense="true" Style="min-width:320px" />
-                                        <MudTextField Label="API Key" @bind-Value="_cfg.LlmApiKey" InputType="InputType.Password" Dense="true" Style="min-width:320px" />
+                                        <MudTextField Label="Base URL" @bind-Value="_cfg.LlmBaseUrl" Margin="Margin.Dense" Style="min-width:320px" />
+                                        <MudTextField Label="API Key" @bind-Value="_cfg.LlmApiKey" InputType="InputType.Password" Margin="Margin.Dense" Style="min-width:320px" />
                                     </MudStack>
                                 }
                                 <MudStack Row="true" Spacing="2">
-                                    <MudNumericField T="double?" Label="TopP" @bind-Value="_cfg.TopP" Min="0" Max="1" Step="0.05" Dense="true" Style="width:160px" />
-                                    <MudNumericField T="double?" Label="Freq penalty" @bind-Value="_cfg.FrequencyPenalty" Min="0" Max="2" Step="0.1" Dense="true" Style="width:160px" />
-                                    <MudNumericField T="double?" Label="Presence penalty" @bind-Value="_cfg.PresencePenalty" Min="0" Max="2" Step="0.1" Dense="true" Style="width:160px" />
-                                    <MudTextField Label="Language" @bind-Value="_cfg.Language" Dense="true" Style="width:160px" />
+                                    <MudNumericField T="double?" Label="TopP" @bind-Value="_cfg.TopP" Min="0" Max="1" Step="0.05" Margin="Margin.Dense" Style="width:160px" />
+                                    <MudNumericField T="double?" Label="Freq penalty" @bind-Value="_cfg.FrequencyPenalty" Min="0" Max="2" Step="0.1" Margin="Margin.Dense" Style="width:160px" />
+                                    <MudNumericField T="double?" Label="Presence penalty" @bind-Value="_cfg.PresencePenalty" Min="0" Max="2" Step="0.1" Margin="Margin.Dense" Style="width:160px" />
+                                    <MudTextField Label="Language" @bind-Value="_cfg.Language" Margin="Margin.Dense" Style="width:160px" />
                                     <MudSwitch T="bool?" @bind-Value="_cfg.IncludeSources" Color="Color.Primary">Include sources</MudSwitch>
                                     <MudSwitch T="bool?" @bind-Value="_cfg.IncludeConfidence" Color="Color.Primary">Include confidence</MudSwitch>
                                 </MudStack>
@@ -117,13 +117,13 @@
                                 <MudText Typo="Typo.subtitle1">RAG</MudText>
                                 <MudStack Row="true" Spacing="2">
                                     <MudSwitch T="bool?" @bind-Value="_cfg.UseHybridSearch" Color="Color.Primary">Hybrid search</MudSwitch>
-                                    <MudNumericField T="double?" Label="Similarity threshold" @bind-Value="_cfg.SimilarityThreshold" Min="0" Max="1" Step="0.01" Dense="true" Style="width:220px" />
-                                    <MudNumericField T="int?" Label="Max results" @bind-Value="_cfg.MaxResults" Min="1" Max="1000" Step="1" Dense="true" Style="width:180px" />
+                                    <MudNumericField T="double?" Label="Similarity threshold" @bind-Value="_cfg.SimilarityThreshold" Min="0" Max="1" Step="0.01" Margin="Margin.Dense" Style="width:220px" />
+                                    <MudNumericField T="int?" Label="Max results" @bind-Value="_cfg.MaxResults" Min="1" Max="1000" Step="1" Margin="Margin.Dense" Style="width:180px" />
                                     <MudSwitch T="bool?" @bind-Value="_cfg.IncludeContext" Color="Color.Primary">Include context</MudSwitch>
-                                    <MudNumericField T="int?" Label="Context chunks" @bind-Value="_cfg.ContextChunks" Min="0" Max="5" Step="1" Dense="true" Style="width:180px" />
+                                    <MudNumericField T="int?" Label="Context chunks" @bind-Value="_cfg.ContextChunks" Min="0" Max="5" Step="1" Margin="Margin.Dense" Style="width:180px" />
                                 </MudStack>
                                 <MudStack Row="true" Spacing="2">
-                                    <MudTextField Label="Embedding model filter" @bind-Value="_cfg.EmbeddingModelFilter" Dense="true" Style="min-width:280px" />
+                                    <MudTextField Label="Embedding model filter" @bind-Value="_cfg.EmbeddingModelFilter" Margin="Margin.Dense" Style="min-width:280px" />
                                     <MudSwitch T="bool?" @bind-Value="_cfg.UseReranking" Color="Color.Primary">Use reranking</MudSwitch>
                                     <MudSelect T="string" Label="Reranking strategy" @bind-Value="_cfg.RerankingStrategy" Dense="true" Style="min-width:220px">
                                         <MudSelectItem Value="@("None")">None</MudSelectItem>
@@ -134,8 +134,8 @@
                                         <MudSelectItem Value="@("LLM")">LLM</MudSelectItem>
                                         <MudSelectItem Value="@("Cohere")">Cohere</MudSelectItem>
                                     </MudSelect>
-                                    <MudNumericField T="double?" Label="Semantic weight" @bind-Value="_cfg.SemanticWeight" Min="0" Max="1" Step="0.05" Dense="true" Style="width:220px" />
-                                    <MudNumericField T="int?" Label="ef_search override" @bind-Value="_cfg.EfSearchOverride" Min="0" Max="2000" Step="8" Dense="true" Style="width:220px" />
+                                    <MudNumericField T="double?" Label="Semantic weight" @bind-Value="_cfg.SemanticWeight" Min="0" Max="1" Step="0.05" Margin="Margin.Dense" Style="width:220px" />
+                                    <MudNumericField T="int?" Label="ef_search override" @bind-Value="_cfg.EfSearchOverride" Min="0" Max="2000" Step="8" Margin="Margin.Dense" Style="width:220px" />
                                 </MudStack>
 
                                 @if (string.Equals(_cfg.LlmProvider, "custom-openai", StringComparison.OrdinalIgnoreCase))
@@ -143,9 +143,9 @@
                                     <MudDivider Class="my-2" />
                                     <MudText Typo="Typo.subtitle1">Embeddings (Custom OpenAI-compatible)</MudText>
                                     <MudStack Row="true" Spacing="2">
-                                        <MudTextField Label="Embedding Model" @bind-Value="_cfg.EmbeddingModel" Dense="true" Style="min-width:260px" />
-                                        <MudTextField Label="Embedding Base URL" @bind-Value="_cfg.EmbeddingBaseUrl" Dense="true" Style="min-width:320px" />
-                                        <MudTextField Label="Embedding API Key" @bind-Value="_cfg.EmbeddingApiKey" InputType="InputType.Password" Dense="true" Style="min-width:320px" />
+                                        <MudTextField Label="Embedding Model" @bind-Value="_cfg.EmbeddingModel" Margin="Margin.Dense" Style="min-width:260px" />
+                                        <MudTextField Label="Embedding Base URL" @bind-Value="_cfg.EmbeddingBaseUrl" Margin="Margin.Dense" Style="min-width:320px" />
+                                        <MudTextField Label="Embedding API Key" @bind-Value="_cfg.EmbeddingApiKey" InputType="InputType.Password" Margin="Margin.Dense" Style="min-width:320px" />
                                     </MudStack>
                                 }
 
@@ -158,8 +158,8 @@
                                 <MudDivider Class="my-2" />
                                 <MudText Typo="Typo.subtitle1">Filtry wyników</MudText>
                                 <MudStack Row="true" Spacing="2">
-                                    <MudTextField Label="Allowed file types (csv)" @bind-Value="_allowedTypesText" Dense="true" Style="min-width:320px" Placeholder="np. pdf,docx,txt" />
-                                    <MudTextField Label="Title includes (csv)" @bind-Value="_titleIncludesText" Dense="true" Style="min-width:320px" Placeholder="np. regulamin, polityka" />
+                                    <MudTextField Label="Allowed file types (csv)" @bind-Value="_allowedTypesText" Margin="Margin.Dense" Style="min-width:320px" Placeholder="np. pdf,docx,txt" />
+                                    <MudTextField Label="Title includes (csv)" @bind-Value="_titleIncludesText" Margin="Margin.Dense" Style="min-width:320px" Placeholder="np. regulamin, polityka" />
                                     <MudDatePicker Label="Created after" @bind-Date="_createdAfter" Clearable="true" />
                                     <MudDatePicker Label="Created before" @bind-Date="_createdBefore" Clearable="true" />
                                 </MudStack>
@@ -302,7 +302,7 @@
 
     private async Task LoadAsync()
     {
-        await using var db = await DbFactory.CreateDbContextAsync();
+        await using var db = await DbFactory.CreateTenantDbContextAsync(TenantProvider);
         _bots = await db.Bots
             .Where(b => b.TenantId == TenantProvider.TenantId)
             .OrderByDescending(b => b.UpdatedAt)
@@ -408,7 +408,7 @@
         _edit.TenantId = TenantProvider.TenantId;
         _edit.UpdatedAt = DateTime.UtcNow;
 
-        await using var db = await DbFactory.CreateDbContextAsync();
+        await using var db = await DbFactory.CreateTenantDbContextAsync(TenantProvider);
         var exists = await db.Bots.AnyAsync(b => b.Id == _edit.Id);
         if (exists)
         {
@@ -429,7 +429,7 @@
     private async Task DeleteAsync()
     {
         if (_selected is null) return;
-        await using var db = await DbFactory.CreateDbContextAsync();
+        await using var db = await DbFactory.CreateTenantDbContextAsync(TenantProvider);
         var toDel = await db.Bots.FirstOrDefaultAsync(b => b.Id == _selected.Id);
         if (toDel != null)
         {
@@ -615,7 +615,7 @@
             await foreach (var chunk in stream)
             {
                 assistantMsg.Text += chunk;
-                StateHasChanged();
+                await InvokeAsync(StateHasChanged);
             }
         }
         catch (Exception ex)

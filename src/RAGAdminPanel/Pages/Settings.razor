@@ -5,6 +5,7 @@
 @using Microsoft.EntityFrameworkCore
 @using Microsoft.Extensions.Options
 @inject IDbContextFactory<RAGDbContext> DbFactory
+@inject ITenantProvider Tenant
 @inject IGraphDatabaseService GraphDb
 @inject IEmbeddingService EmbeddingService
 @inject IVectorStoreService VectorStore
@@ -21,7 +22,7 @@
 <MudContainer MaxWidth="MaxWidth.Large" Class="mt-4">
     <MudText Typo="Typo.h3" GutterBottom="true">⚙️ Zaawansowane ustawienia RAG</MudText>
     
-    <MudTabs Elevation="4" Rounded="true" PanelClass="pa-6">
+    <MudTabs Elevation="4" Rounded="true" TabPanelsClass="pa-6">
         <MudTabPanel Text="🧠 Embeddingi" Icon="@Icons.Material.Filled.Memory">
             <MudGrid>
                 <MudItem xs="12" md="6">
@@ -325,12 +326,12 @@
                                 <MudText Typo="Typo.caption" Class="mt-1">Nano: minimalny koszt i opóźnienie. 4o-mini: lepsze rozumowanie kosztem nieco większej latencji.</MudText>
                             }
 
-                            <MudCheckBox T="bool" @bind-Checked="_useAnalysisModelAsDefault" Label="Używaj jako domyślnego do rewrite & rerank" Class="mt-2" />
+                            <MudCheckBox T="bool" @bind-Value="_useAnalysisModelAsDefault" Label="Używaj jako domyślnego do rewrite & rerank" Class="mt-2" />
                             <MudStack Row AlignItems="AlignItems.Center" Spacing="1" Class="mt-2">
                                 <MudTooltip Text="Włącza szczegółowe logowanie kroków pipeline'u RAG (pre‑analysis, retrieval, fuzja, rerank, generacja)." Placement="Placement.Right">
                                     <MudIcon Color="Color.Info" Icon="@Icons.Material.Filled.HelpOutline" Style="cursor:pointer"/>
                                 </MudTooltip>
-                                <MudSwitch T="bool" @bind-Checked="_verboseLogging" Color="Color.Info" @bind-Checked:after="OnVerboseChanged" />
+                                <MudSwitch T="bool" @bind-Value="_verboseLogging" Color="Color.Info" @bind-Value:after="OnVerboseChanged" />
                                 <MudText Typo="Typo.subtitle2">Szczegółowe logowanie RAG</MudText>
                             </MudStack>
                         </MudCardContent>
@@ -594,7 +595,7 @@
     {
         try
         {
-            await using (var db = await DbFactory.CreateDbContextAsync())
+            await using (var db = await DbFactory.CreateTenantDbContextAsync(Tenant))
             {
                 var dbOk = await db.Database.CanConnectAsync();
                 if (dbOk) Snackbar.Add("PostgreSQL: OK", Severity.Success); else Snackbar.Add("PostgreSQL: Brak połączenia", Severity.Error);
@@ -684,7 +685,7 @@
         try
         {
             // 1) Sprawdź rozszerzenie pgvector (aliasuj kolumnę jako "Value" dla EF SqlQueryRaw)
-            await using (var db = await DbFactory.CreateDbContextAsync())
+            await using (var db = await DbFactory.CreateTenantDbContextAsync(Tenant))
             {
                 var ext = await db.Database.SqlQueryRaw<string>("SELECT extversion AS \"Value\" FROM pg_extension WHERE extname = 'vector'").FirstOrDefaultAsync();
                 if (!string.IsNullOrEmpty(ext))
@@ -694,7 +695,7 @@
             }
 
             // 2) Sprawdź tabelę document_embeddings i indeks HNSW
-            await using (var db = await DbFactory.CreateDbContextAsync())
+            await using (var db = await DbFactory.CreateTenantDbContextAsync(Tenant))
             {
                 var table = await db.Database.SqlQueryRaw<int>("SELECT 1 AS \"Value\" FROM information_schema.tables WHERE table_name='document_embeddings'").FirstOrDefaultAsync();
                 if (table == 1)
@@ -703,7 +704,7 @@
                     Snackbar.Add("Tabela document_embeddings: NIE ISTNIEJE", Severity.Error);
             }
 
-            await using (var db = await DbFactory.CreateDbContextAsync())
+            await using (var db = await DbFactory.CreateTenantDbContextAsync(Tenant))
             {
                 var indexExists = await db.Database.SqlQueryRaw<int>("SELECT 1 AS \"Value\" FROM pg_indexes WHERE indexname='idx_document_embeddings_vector'").FirstOrDefaultAsync();
                 if (indexExists == 1)
@@ -715,8 +716,8 @@
             // 3) Prosty test podobieństwa (jeśli są dane)
             try
             {
-                await using var db = await DbFactory.CreateDbContextAsync();
-                var countEmb = await db.Database.SqlQueryRaw<long>("SELECT COUNT(*) AS \"Value\" FROM document_embeddings").FirstOrDefaultAsync();
+                await using var db = await DbFactory.CreateTenantDbContextAsync(Tenant);
+                var countEmb = await db.DocumentEmbeddings.LongCountAsync(item => item.Embedding != null);
                 Snackbar.Add($"Liczba embeddingów: {countEmb}", Severity.Info);
             }
             catch
@@ -734,7 +735,7 @@
     {
         try
         {
-            await using var db = await DbFactory.CreateDbContextAsync();
+            await using var db = await DbFactory.CreateTenantDbContextAsync(Tenant);
             await db.Database.ExecuteSqlRawAsync("DROP INDEX IF EXISTS idx_document_embeddings_vector");
             await db.Database.ExecuteSqlRawAsync($"CREATE INDEX idx_document_embeddings_vector ON document_embeddings USING hnsw (embedding vector_cosine_ops) WITH (m={_hnswM}, ef_construction={_hnswEfConstruction});");
             Snackbar.Add("Indeks HNSW przebudowany.", Severity.Success);
@@ -775,7 +776,7 @@
 
             // 2) prosty test similarity jeśli są embeddingi
             long countEmb = 0;
-            try { await using var db = await DbFactory.CreateDbContextAsync(); countEmb = await db.Database.SqlQueryRaw<long>("SELECT COUNT(*) AS \"Value\" FROM document_embeddings").FirstOrDefaultAsync(); }
+            try { await using var db = await DbFactory.CreateTenantDbContextAsync(Tenant); countEmb = await db.DocumentEmbeddings.LongCountAsync(item => item.Embedding != null); }
             catch { }
             if (countEmb > 0)
             {

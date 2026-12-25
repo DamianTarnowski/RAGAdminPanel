@@ -8,7 +8,6 @@ using RAGAdminPanel;
 using RAGAdminPanel.Configuration;
 using RAGAdminPanel.Data;
 using RAGAdminPanel.Services;
-using SmartComponents.LocalEmbeddings;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -25,6 +24,7 @@ builder.Services.AddMudServices();
 
 // Tenant provider (scoped)
 builder.Services.AddScoped<ITenantProvider, TenantProvider>();
+builder.Services.AddSingleton<PanelEvents>();
 
 // Konfiguracja RAG
 builder.Services.Configure<RAGConfiguration>(
@@ -79,15 +79,18 @@ var kernelBuilder = builder.Services.AddKernel();
 builder.Services.AddHttpClient();
 
 // Register all embedding services unconditionally (ConfigurationManager will handle validation)
-kernelBuilder.AddLocalTextEmbeddingGeneration();
+builder.Services.AddSingleton<LocalTextEncoder>();
 
-// Add Azure OpenAI text embedding generation service (needed for AzureOpenAIEmbeddingService)
-if (!string.IsNullOrEmpty(ragConfig.AzureOpenAI.ApiKey))
+// Keep the Azure generator keyed. Configuring Azure must not replace the local encoder.
+if (!string.IsNullOrWhiteSpace(ragConfig.AzureOpenAI.ApiKey) &&
+    !string.IsNullOrWhiteSpace(ragConfig.AzureOpenAI.Endpoint) &&
+    !string.IsNullOrWhiteSpace(ragConfig.AzureOpenAI.EmbeddingModel))
 {
-    kernelBuilder.AddAzureOpenAITextEmbeddingGeneration(
+    kernelBuilder.AddAzureOpenAIEmbeddingGenerator(
         deploymentName: ragConfig.AzureOpenAI.EmbeddingModel,
         endpoint: ragConfig.AzureOpenAI.Endpoint,
-        apiKey: ragConfig.AzureOpenAI.ApiKey);
+        apiKey: ragConfig.AzureOpenAI.ApiKey,
+        serviceId: AzureOpenAIEmbeddingService.ServiceId);
 }
 
 builder.Services.AddScoped<LocalEmbeddingService>();
@@ -212,9 +215,8 @@ if (!app.Environment.IsDevelopment())
 {
     app.UseExceptionHandler("/Error");
     app.UseHsts();
+    app.UseHttpsRedirection();
 }
-
-app.UseHttpsRedirection();
 
 // Prosty middleware do pobierania tenant z nagłówka X-Tenant-Id (fallback do domyślnego)
 app.Use(async (context, next) =>

@@ -1,0 +1,21 @@
+{
+  "name": "ragadminpanel-browser",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Sprawdzanie zakresów w przeglądarce bez połączenia z API.",
+  "scripts": {
+    "test": "node passages.cjs",
+    "test:panel": "node panel.cjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "4.12.1",
+    "axe-core": "4.12.1",
+    "playwright": "1.61.1"
+  },
+  "overrides": {
+    "playwright-core": "1.61.1"
+  }
+}

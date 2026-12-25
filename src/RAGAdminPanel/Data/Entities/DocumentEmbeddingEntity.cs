@@ -53,21 +53,14 @@ public class DocumentEmbeddingEntity
     [ForeignKey("DocumentId")]
     public virtual DocumentEntity? Document { get; set; }
     
-    /// <summary>
-    /// Pozycja rozpoczęcia chunka w oryginalnym tekście
-    /// </summary>
-    [NotMapped]
-    public int StartPosition { get; set; }
-    
-    /// <summary>
-    /// Pozycja zakończenia chunka w oryginalnym tekście  
-    /// </summary>
-    [NotMapped]
-    public int EndPosition { get; set; }
-    
-    /// <summary>
-    /// Dodatkowe metadane chunka (nie przechowywane w bazie)
-    /// </summary>
-    [NotMapped]
-    public Dictionary<string, object> ChunkMetadata { get; set; } = new();
+    // Half-open UTF-16 offsets in DocumentEntity.Content. Rows indexed before
+    // ranges were persisted stay unknown until re-indexed.
+    [Column("source_start")]
+    public int? StartPosition { get; set; }
+
+    [Column("source_end")]
+    public int? EndPosition { get; set; }
+
+    [Column("chunk_metadata", TypeName = "jsonb")]
+    public string? ChunkMetadataJson { get; set; }
 }

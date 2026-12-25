@@ -18,17 +18,19 @@ public class ApiKeyNotificationService : IApiKeyNotificationService
     private readonly IConfigurationManager _configManager;
     private readonly IHubContext<SettingsHub> _settingsHub;
     private readonly ITenantProvider _tenantProvider;
+    private readonly PanelEvents? _panel;
     private readonly ILogger<ApiKeyNotificationService> _logger;
 
     public ApiKeyNotificationService(
         IConfigurationManager configManager,
         IHubContext<SettingsHub> settingsHub,
         ITenantProvider tenantProvider,
-        ILogger<ApiKeyNotificationService> logger)
+        ILogger<ApiKeyNotificationService> logger, PanelEvents? panel = null)
     {
         _configManager = configManager;
         _settingsHub = settingsHub;
         _tenantProvider = tenantProvider;
+        _panel = panel;
         _logger = logger;
     }
 
@@ -50,7 +52,9 @@ public class ApiKeyNotificationService : IApiKeyNotificationService
         // Wyślij notyfikację przez SignalR
         try
         {
-            await _settingsHub.Clients.Group($"ten:{_tenantProvider.TenantId}")
+            var tenant = _tenantProvider.TenantId;
+            if (_panel is not null) await _panel.PublishAsync(tenant, notification);
+            await _settingsHub.Clients.Group($"ten:{tenant}")
                 .SendCoreAsync("ApiKeyNotification", new object[] { notification }, cancellationToken);
         }
         catch (Exception ex)
@@ -73,7 +77,9 @@ public class ApiKeyNotificationService : IApiKeyNotificationService
 
         try
         {
-            await _settingsHub.Clients.Group($"ten:{_tenantProvider.TenantId}")
+            var tenant = _tenantProvider.TenantId;
+            if (_panel is not null) await _panel.PublishAsync(tenant, notification);
+            await _settingsHub.Clients.Group($"ten:{tenant}")
                 .SendCoreAsync("ApiKeyNotification", new object[] { notification }, cancellationToken);
         }
         catch (Exception ex)

@@ -12,7 +12,6 @@ public class OpenAIEmbeddingService_Updated : IEmbeddingService
     private readonly IConfigurationManager _configManager;
     private readonly HttpClient _httpClient;
     private readonly ILogger<OpenAIEmbeddingService> _logger;
-    private string? _lastModelUsed;
 
     public OpenAIEmbeddingService_Updated(
         IConfigurationManager configManager,

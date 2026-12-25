@@ -1,36 +1,27 @@
 <!DOCTYPE html>
 <html lang="pl">
-
 <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-    <title>RAG Admin Panel</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
     <base href="/" />
-    <link href="https://fonts.googleapis.com/css?family=Roboto:300,400,500,700&display=swap" rel="stylesheet" />
-    <link href="https://fonts.googleapis.com/icon?family=Material+Icons" rel="stylesheet" />
-    <link href="_content/MudBlazor/MudBlazor.min.css" rel="stylesheet" />
-    <link rel="icon" type="image/png" href="favicon.png" />
-    <HeadOutlet />
+    <link rel="icon" href="@Assets["book.svg"]" type="image/svg+xml" />
+    <link rel="stylesheet" href="@Assets["_content/MudBlazor/MudBlazor.min.css"]" />
+    <link rel="stylesheet" href="@Assets["css/panel.css"]" />
+    <ImportMap />
+    <HeadOutlet @rendermode="@(new InteractiveServerRenderMode(prerender: false))" />
 </head>
-
 <body>
     <Routes />
-
-    <div id="blazor-error-ui">
-        <environment include="Staging,Production">
-            An error has occurred. This application may no longer respond until reloaded.
-        </environment>
-        <environment include="Development">
-            An unhandled exception has occurred. See browser dev tools for details.
-        </environment>
-        <a href="" class="reload">Reload</a>
-        <a class="dismiss">🗙</a>
+    <div id="ra-loading" role="status">Wczytywanie biblioteki…</div>
+    <div id="blazor-error-ui" role="alert">
+        Połączenie z panelem zostało przerwane.
+        <a href="" class="reload">Odśwież</a>
+        <button type="button" class="dismiss" aria-label="Zamknij">×</button>
     </div>
-
-    <script src="_framework/blazor.server.js"></script>
-    <script src="_content/MudBlazor/MudBlazor.min.js"></script>
-    <script src="js/chatStorage.js"></script>
-    <script src="js/chatScroll.js"></script>
+    <script src="@Assets["_content/MudBlazor/MudBlazor.min.js"]"></script>
+    <script src="@Assets["js/chatStorage.js"]"></script>
+    <script src="@Assets["js/chatScroll.js"]"></script>
+    <script src="@Assets["js/panel.js"]"></script>
+    <script src="@Assets["_framework/blazor.web.js"]"></script>
 </body>
-
 </html>

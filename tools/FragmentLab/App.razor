@@ -1,0 +1,186 @@
+<PageTitle>@T("Podział tekstu", "Text passages") · RAG Admin Panel</PageTitle>
+
+<header class="masthead">
+    <div class="wrap">
+        <div class="brand"><img src="book.svg" width="38" height="38" alt="" /> RAG Admin Panel</div>
+        <div class="top-actions">
+            <div class="languages" role="group" aria-label="@T("Język", "Language")">
+                <button lang="pl" aria-pressed="@(!english ? "true" : "false")" @onclick="() => Language(false)">PL</button>
+                <button lang="en" aria-pressed="@(english ? "true" : "false")" @onclick="() => Language(true)">EN</button>
+            </div>
+            <button class="export" @onclick="DownloadAsync" disabled="@(reading || editing || parts.Count == 0)">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>
+                @T("Pobierz JSON", "Download JSON")
+            </button>
+        </div>
+    </div>
+</header>
+
+<main class="wrap">
+    <div class="intro">
+        <div>
+            <h1>@T("Podział tekstu", "Text passages")</h1>
+            <p>@T("Wybierz fragment i sprawdź, skąd pochodzi. Tekst pozostaje w tej karcie.",
+                "Select a passage to see where it came from. Your text stays in this tab.")</p>
+        </div>
+        <img src="river.svg" alt="" width="318" height="120" />
+    </div>
+
+    <section class="controls" aria-label="@T("Ustawienia podziału", "Split settings")">
+        <div class="method">
+            <div class="label" id="strategy">@T("Sposób podziału", "Split method")</div>
+            <div class="switch" role="group" aria-labelledby="strategy">
+                <button aria-pressed="@(natural ? "true" : "false")" @onclick="() => SetMode(true)">
+                    @T("Zdania i akapity", "Sentences")
+                </button>
+                <button aria-pressed="@(!natural ? "true" : "false")" @onclick="() => SetMode(false)">
+                    @T("Stała długość", "Fixed length")
+                </button>
+            </div>
+        </div>
+        <div class="setting">
+            <label for="limit">@T("Limit fragmentu", "Passage limit") <strong>@Number(limit)</strong></label>
+            <input id="limit" type="range" min="32" max="768" step="8" value="@limit" @oninput="SetLimit"
+                   aria-describedby="unit" style="@($"--fill:{(limit - 32) * 100 / 736}%")" />
+        </div>
+        <div class="setting">
+            <label for="overlap">@T("Część wspólna", "Overlap") <strong>@Number(overlap)</strong></label>
+            <input id="overlap" type="range" min="0" max="@MaxOverlap" step="1" value="@overlap" @oninput="SetOverlap"
+                   aria-describedby="unit" style="@($"--fill:{overlap * 100 / MaxOverlap}%")" />
+        </div>
+    </section>
+
+    <div class="spread">
+        <section class="page" aria-labelledby="document">
+            <div class="sheet-heading">
+                <h2 id="document">@T("Oryginał", "Source")</h2>
+                <div class="file-actions">
+                    @if (editing)
+                    {
+                        <button class="link" @onclick="CancelEdit">@T("Anuluj", "Cancel")</button>
+                        <button class="solid" @onclick="Apply" disabled="@(string.IsNullOrWhiteSpace(draft) || draft.Length > MaxText)">
+                            @T("Zastosuj", "Apply")
+                        </button>
+                    }
+                    else
+                    {
+                        <button id="edit-source" class="link" @onclick="BeginEdit" disabled="@reading">
+                            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l5-1 12-12-5-5L4 14l-1 6ZM14 5l5 5"/></svg>
+                            @T("Edytuj tekst", "Edit text")
+                        </button>
+                        <label class="choose">
+                            <InputFile @key="inputVersion" id="file" accept=".txt,.md" OnChange="LoadAsync" disabled="@reading"
+                                       aria-label="@T("Otwórz plik TXT lub MD", "Open a TXT or MD file")" />
+                            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 6h7l3 3h10v10H2zM2 12h20"/></svg>
+                            @T("Otwórz plik", "Open file")
+                        </label>
+                    }
+                </div>
+            </div>
+            @if (fileProblem is not null)
+            {
+                <p class="problem" role="alert">@fileProblem</p>
+            }
+            @if (editing)
+            {
+                <label class="note" for="draft">@T("Edytuj lub wklej tekst", "Edit or paste text") · @Number(draft.Length) / 60 000</label>
+                <textarea id="draft" spellcheck="false" @bind="draft" @bind:event="oninput" @onkeydown="EditKey"
+                          aria-invalid="@(draft.Length > MaxText ? "true" : "false")"></textarea>
+                @if (draft.Length > MaxText)
+                {
+                    <p class="problem" role="alert">@T("Skróć tekst przed zastosowaniem.", "Shorten the text before applying it.")</p>
+                }
+            }
+            else
+            {
+                <div class="caption">
+                    <span>@Name</span>
+                    @if (!sample)
+                    {
+                        <button class="link" @onclick="Restore" disabled="@reading">@T("Przywróć przykład", "Restore example")</button>
+                    }
+                </div>
+                @if (parts.Count > 0)
+                {
+                    var split = Current.Start + Current.Overlap;
+                    <div class="prose" id="source" tabindex="0" role="region" aria-label="@T("Tekst źródłowy", "Original text")">@(text[..Current.Start])<span id="selected-text"><mark class="over">@(text[Current.Start..split])</mark><mark class="fresh">@(text[split..Current.End])</mark></span>@(text[Current.End..])</div>
+                }
+                else
+                {
+                    <div class="prose" id="source" tabindex="0" role="region" aria-label="@T("Tekst źródłowy", "Original text")">@text</div>
+                }
+                <div class="legend">
+                    <span><i class="fresh"></i>@T("Nowy tekst", "New text")</span>
+                    <span><i class="over"></i>@T("Z poprzedniego fragmentu", "From previous passage")</span>
+                </div>
+            }
+        </section>
+
+        <section class="focus" aria-label="@T("Wybrany fragment", "Selected passage")">
+            @if (parts.Count > 0)
+            {
+                var selected = Current;
+                <div class="sheet-heading">
+                    <h2 aria-live="polite">@T("Fragment", "Passage") @(index + 1) <small>/ @parts.Count</small></h2>
+                    <div class="arrows">
+                        <button aria-disabled="@(index == 0 ? "true" : "false")" @onclick="() => Select(index - 1)"
+                                aria-label="@T("Poprzedni fragment", "Previous passage")">
+                            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5m6-6-6 6 6 6"/></svg>
+                        </button>
+                        <button aria-disabled="@(index == parts.Count - 1 ? "true" : "false")" @onclick="() => Select(index + 1)"
+                                aria-label="@T("Następny fragment", "Next passage")">
+                            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg>
+                        </button>
+                    </div>
+                </div>
+                <nav aria-label="@T("Wybierz fragment", "Select passage")">
+                    @foreach (int position in Window())
+                    {
+                        <button @key="position" aria-label="@($"{T("Fragment", "Passage")} {position + 1}")"
+                            aria-current="@(position == index ? "step" : null)" @onclick="() => Select(position)">@(position + 1)</button>
+                    }
+                </nav>
+                @if (parts.Count > 8)
+                {
+                    <input type="range" id="jump" min="1" max="@parts.Count" step="1" value="@(index + 1)"
+                           aria-label="@T("Przejdź do fragmentu", "Jump to passage")" @oninput="Jump"
+                           style="@($"--fill:{index * 100 / (parts.Count - 1)}%")" />
+                }
+                <div @key="selected" class="excerpt" tabindex="0" role="region" aria-label="@T("Treść fragmentu", "Passage text")"><span>@(text[selected.Start..(selected.Start + selected.Overlap)])</span>@(text[(selected.Start + selected.Overlap)..selected.End])</div>
+                <dl>
+                    <div><dt>@T("Zakres", "Range")</dt><dd id="range">@Number(selected.Start)–@Number(selected.End)</dd></div>
+                    <div><dt>@T("Nowe", "New")</dt><dd id="new">@Number(selected.NewUnits)</dd></div>
+                    <div><dt>@T("Wspólne", "Shared")</dt><dd id="shared">@Number(selected.Overlap)</dd></div>
+                </dl>
+                <div class="foot">
+                    <span>@T("Granica", "Break") · @Reason(selected.Boundary)</span>
+                    <button class="copy" @onclick="CopyAsync">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5V3H4v12h1"/></svg>
+                        @T("Kopiuj", "Copy")
+                    </button>
+                </div>
+                @if (editing)
+                {
+                    <p class="preview-note">@T("Podgląd zmieni się po zastosowaniu edycji.", "Apply your edits to update the preview.")</p>
+                }
+            }
+            else if (refusal is not null)
+            {
+                <h2>@T("Zmień ustawienia", "Adjust settings")</h2>
+                <p role="alert">@(english ? "Increase the passage limit or reduce the overlap to keep complete characters." : refusal.Message)</p>
+            }
+        </section>
+    </div>
+
+    <div class="after">
+        <p id="unit">@Number(text.Length) @T("jedn. UTF-16", "UTF-16 units") · @T("Powtórzenia", "Repeated") @Number(Repeated)</p>
+        <details>
+            <summary>@T("Jak czytać zakres?", "How do ranges work?")</summary>
+            <p>@T("Początek wliczamy, koniec pomijamy. Zakres 0–10 zawiera pierwsze dziesięć jednostek UTF-16. Jeden widoczny znak może zajmować kilka jednostek. Granice podziału zachowują go w całości.",
+                "Start is inclusive, end is exclusive. A range of 0–10 covers the first ten UTF-16 units. One visible character can occupy several units. Passage boundaries keep it intact.")</p>
+            <p>@T("Suwak ustawia maksymalną część wspólną. W trybie zdań i akapitów program szuka dogodnej granicy po co najmniej jednej trzeciej miejsca dostępnego na nowy tekst.",
+                "The overlap slider sets a maximum. Sentence mode looks for a natural break after at least a third of the available space for new text.")</p>
+        </details>
+        <p role="status">@feedback</p>
+    </div>
+</main>

@@ -81,6 +81,19 @@ public interface ISemanticSearchService
 /// </summary>
 public class SearchOptions
 {
+    /// <summary>Disable query rewriting for direct retrieval without a chat model.</summary>
+    public bool RewriteQuery { get; set; } = true;
+
+    internal bool OnePassagePerDocument { get; private set; }
+
+    internal SearchOptions ForHybridRanking()
+    {
+        var copy = (SearchOptions)MemberwiseClone();
+        copy.OnePassagePerDocument = true;
+        copy.IncludeContext = false;
+        return copy;
+    }
+
     /// <summary>
     /// Próg podobieństwa (0.0 - 1.0)
     /// </summary>
@@ -223,6 +236,44 @@ public class SemanticSearchResult
 /// </summary>
 public class SearchResultItem
 {
+    public int? StartPosition { get; set; }
+    public int? EndPosition { get; set; }
+
+    internal static SearchResultItem FromVector(SimilaritySearchResult searchResult) => new()
+    {
+        Id = searchResult.Id,
+        DocumentId = searchResult.DocumentId,
+        DocumentTitle = searchResult.DocumentTitle,
+        Content = searchResult.Content,
+        StartPosition = searchResult.StartPosition,
+        EndPosition = searchResult.EndPosition,
+        SimilarityScore = searchResult.SimilarityScore,
+        ChunkIndex = searchResult.ChunkIndex,
+        EmbeddingModel = searchResult.EmbeddingModel,
+        DocumentType = searchResult.DocumentType,
+        CreatedAt = searchResult.CreatedAt,
+        MatchInfo = new MatchInfo
+        {
+            MatchType = Services.MatchType.Semantic,
+            Confidence = searchResult.SimilarityScore
+        }
+    };
+
+
+    internal SearchResultItem CopyForRanking()
+    {
+        var copy = (SearchResultItem)MemberwiseClone();
+        copy.Metadata = new(Metadata);
+        copy.Highlights = [.. Highlights];
+        copy.MatchInfo = new()
+        {
+            MatchType = MatchInfo.MatchType,
+            Confidence = MatchInfo.Confidence,
+            MatchedKeywords = [.. MatchInfo.MatchedKeywords]
+        };
+        return copy;
+    }
+
     /// <summary>
     /// ID chunka/embeddingu
     /// </summary>

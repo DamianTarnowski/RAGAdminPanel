@@ -1,7 +1,6 @@
-#pragma warning disable SKEXP0001 // Experimental API usage
-
 using Microsoft.Extensions.AI;
-using Microsoft.SemanticKernel.Embeddings;
+using Microsoft.Extensions.Options;
+using RAGAdminPanel.Configuration;
 
 namespace RAGAdminPanel.Services;
 
@@ -10,7 +9,10 @@ namespace RAGAdminPanel.Services;
 /// </summary>
 public class AzureOpenAIEmbeddingService : IEmbeddingService
 {
-    private readonly ITextEmbeddingGenerationService _embeddingService;
+    public const string ServiceId = "azureopenai";
+    private readonly IEmbeddingGenerator<string, Embedding<float>>? _embeddingService;
+    private IEmbeddingGenerator<string, Embedding<float>> Generator =>
+        _embeddingService ?? throw new ProviderConfigurationException(ServiceId, "Brak skonfigurowanego generatora wektorów.");
     private readonly ILogger<AzureOpenAIEmbeddingService> _logger;
     private readonly string _modelName;
 
@@ -18,16 +20,17 @@ public class AzureOpenAIEmbeddingService : IEmbeddingService
     private readonly IApiKeyNotificationService _notificationService;
 
     public AzureOpenAIEmbeddingService(
-        ITextEmbeddingGenerationService embeddingService,
+        IOptions<RAGConfiguration> options,
         ILogger<AzureOpenAIEmbeddingService> logger,
         IConfigurationManager configManager,
-        IApiKeyNotificationService notificationService)
+        IApiKeyNotificationService notificationService,
+        [FromKeyedServices(ServiceId)] IEmbeddingGenerator<string, Embedding<float>>? embeddingService = null)
     {
         _embeddingService = embeddingService;
         _logger = logger;
         _configManager = configManager;
         _notificationService = notificationService;
-        _modelName = "text-embedding-ada-002"; // default
+        _modelName = options.Value.AzureOpenAI.EmbeddingModel;
     }
 
     public async Task<ReadOnlyMemory<float>?> GenerateEmbeddingAsync(string text, CancellationToken cancellationToken = default)
@@ -35,13 +38,14 @@ public class AzureOpenAIEmbeddingService : IEmbeddingService
         try
         {
             // Waliduj konfigurację Azure OpenAI
-            var config = await _configManager.GetValidatedProviderConfigAsync("azureopenai", "generowanie embeddings", cancellationToken);
+            await _configManager.GetValidatedProviderConfigAsync("azureopenai", "generowanie embeddings", cancellationToken);
             
             _logger.LogDebug("Generowanie Azure OpenAI embeddingu dla tekstu o długości: {Length}", text.Length);
             
-            var embeddings = await _embeddingService.GenerateEmbeddingsAsync([text], cancellationToken: cancellationToken);
-            return embeddings.First();
+            var embeddings = await Generator.GenerateAsync([text], cancellationToken: cancellationToken);
+            return embeddings.Single().Vector;
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (ApiKeyException)
         {
             await _notificationService.NotifyMissingApiKeyAsync("azureopenai", "generowanie embeddings", cancellationToken);
@@ -72,12 +76,16 @@ public class AzureOpenAIEmbeddingService : IEmbeddingService
         try
         {
             // Waliduj konfigurację Azure OpenAI
-            var config = await _configManager.GetValidatedProviderConfigAsync("azureopenai", "generowanie embeddings", cancellationToken);
+            await _configManager.GetValidatedProviderConfigAsync("azureopenai", "generowanie embeddings", cancellationToken);
             
             _logger.LogDebug("Generowanie {Count} Azure OpenAI embeddingów", texts.Count);
             
-            return await _embeddingService.GenerateEmbeddingsAsync(texts, cancellationToken: cancellationToken);
+            var outputs = await Generator.GenerateAsync(texts, cancellationToken: cancellationToken);
+            if (outputs.Count != texts.Count)
+                throw new InvalidDataException("Liczba wektorów nie zgadza się z liczbą tekstów.");
+            return [.. outputs.Select(output => output.Vector)];
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (ApiKeyException)
         {
             await _notificationService.NotifyMissingApiKeyAsync("azureopenai", "generowanie embeddings", cancellationToken);
@@ -107,9 +115,9 @@ public class AzureOpenAIEmbeddingService : IEmbeddingService
         return new EmbeddingProviderInfo(
             Name: "Azure OpenAI",
             ModelName: _modelName,
-            Dimensions: _modelName.Contains("ada-002") ? 1536 : 3072,
+            Dimensions: _modelName.Contains("large", StringComparison.OrdinalIgnoreCase) ? 3072 : 1536,
             IsLocal: false,
-            Description: "Azure OpenAI embeddings - najwyższa jakość, wymaga API key"
+            Description: "Wektory z usługi Azure OpenAI wybranej w konfiguracji aplikacji."
         );
     }
 

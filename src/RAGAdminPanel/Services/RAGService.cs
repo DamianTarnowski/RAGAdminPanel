@@ -22,10 +22,7 @@ public class RAGService : IRAGService
     private readonly IDbContextFactory<RAGAdminPanel.Data.RAGDbContext> _dbFactory;
     private readonly ITenantProvider _tenantProvider;
     
-    // Statistics tracking
-    private static readonly Dictionary<string, int> _queryTypeStats = new();
-    private static readonly List<double> _responseTimeHistory = new();
-    private static int _totalQueries = 0;
+    private readonly QueryTimings _timings = new();
     private static readonly DateTime _systemStartTime = DateTime.UtcNow;
 
     public RAGService(
@@ -71,6 +68,7 @@ public class RAGService : IRAGService
                 Timestamp = DateTime.UtcNow
             };
 
+            var statisticsOwner = _tenantProvider.TenantId;
             var metrics = new RAGPerformanceMetrics();
 
             // Mapuj override z QueryMetadata (provider/model/BaseUrl/ApiKey) → LLMOptions
@@ -97,23 +95,9 @@ public class RAGService : IRAGService
                     Console.WriteLine($"RAGService: UI Model override: {uiModel}");
                 }
                 
-                // Debug: pokaż wszystkie metadata keys
-                Console.WriteLine($"RAGService: QueryMetadata keys: {(options.QueryMetadata?.Keys != null ? string.Join(", ", options.QueryMetadata.Keys) : "NULL")}");
-                
-                // Debug: sprawdź czy API key override jest ustawiony
-                if (options.QueryMetadata.TryGetValue("llm_api_key_override", out var apiKeyOverride))
-                {
-                    Console.WriteLine($"RAGService: ✅ API Key override found: {(string.IsNullOrWhiteSpace(apiKeyOverride?.ToString()) ? "EMPTY" : "EXISTS")}");
-                    if (!string.IsNullOrWhiteSpace(apiKeyOverride?.ToString()))
-                    {
-                        Console.WriteLine($"RAGService: Setting LLMOptions.ApiKeyOverride");
-                        options.LLMOptions.ApiKeyOverride = apiKeyOverride.ToString();
-                    }
-                }
-                else
-                {
-                    Console.WriteLine($"RAGService: ❌ No API Key override in QueryMetadata");
-                }
+                if (options.QueryMetadata.TryGetValue("llm_api_key_override", out var apiKeyOverride) &&
+                    !string.IsNullOrWhiteSpace(apiKeyOverride?.ToString()))
+                    options.LLMOptions.ApiKeyOverride = apiKeyOverride.ToString();
 
                 // ef_search override – przekaż do SearchOptions jako metadane (obsłużymy niżej w vector store)
                 if (options.QueryMetadata.TryGetValue("ef_search", out var efObj))
@@ -427,6 +411,7 @@ public class RAGService : IRAGService
                 overallStopwatch.Stop();
                 metrics.TotalResponseTime = overallStopwatch.Elapsed;
                 response.Performance = metrics;
+                _timings.Record(statisticsOwner, options.Mode, metrics);
                 
                 return response;
             }
@@ -568,9 +553,7 @@ public class RAGService : IRAGService
             }
             catch { }
             response.Performance = metrics;
-
-            // Update statistics
-            UpdateStatistics(userQuery, metrics.TotalResponseTime, options.Mode);
+            _timings.Record(statisticsOwner, options.Mode, metrics);
 
             _logger.LogInformation("RAG query ukończony w {ElapsedMs}ms, confidence: {Confidence:F2}, sources: {SourceCount}", 
                 overallStopwatch.ElapsedMilliseconds, response.OverallConfidence, response.SearchResults.Results.Count);
@@ -618,6 +601,7 @@ public class RAGService : IRAGService
                 Timestamp = DateTime.UtcNow
             };
 
+            var statisticsOwner = _tenantProvider.TenantId;
             var metrics = new RAGPerformanceMetrics();
 
             // 0. PRE-ANALYZE with last messages (rewrite + hints)
@@ -653,6 +637,7 @@ public class RAGService : IRAGService
                 overallStopwatch.Stop();
                 metrics.TotalResponseTime = overallStopwatch.Elapsed;
                 response.Performance = metrics;
+                _timings.Record(statisticsOwner, options.Mode, metrics);
                 return response;
             }
 
@@ -733,6 +718,7 @@ RETURN e.Name AS name, related";
             overallStopwatch.Stop();
             metrics.TotalResponseTime = overallStopwatch.Elapsed;
             response.Performance = metrics;
+            _timings.Record(statisticsOwner, options.Mode, metrics);
             return response;
         }
         catch (OperationCanceledException)
@@ -820,9 +806,9 @@ RETURN e.Name AS name, related";
             var result = new DocumentIngestionResult();
 
             // 1. Process document
-            var processingResult = await _documentProcessor.ProcessDocumentAsync(file, options.ProcessingOptions, cancellationToken);
+            var processingResult = await _documentProcessor.ProcessDocumentAsync(file, options.EffectiveProcessingOptions(), cancellationToken);
             
-            if (!processingResult.Success)
+            if (!processingResult.Success || processingResult.Document is null)
             {
                 result.Success = false;
                 result.Message = processingResult.Errors.FirstOrDefault() ?? "Błąd przetwarzania dokumentu";
@@ -833,23 +819,8 @@ RETURN e.Name AS name, related";
             result.ProcessingResult = processingResult;
             result.DocumentId = processingResult.Document.Id;
 
-            // 2. Store in vector database
-            await _vectorStore.StoreDocumentAsync(processingResult.Document, cancellationToken);
-
-            // 3. Generate embeddings if requested
-            if (options.GenerateEmbeddings && processingResult.Document.Chunks.Any())
-            {
-                // Przekazanie informacji o providerze (opcjonalnie) w metadanych dokumentu
-                if (!string.IsNullOrWhiteSpace(options.ProcessingOptions.EmbeddingProviderOverride))
-                {
-                    processingResult.Document.Metadata["embeddingProviderOverride"] = options.ProcessingOptions.EmbeddingProviderOverride!;
-                }
-
-                result.EmbeddingsGenerated = await _vectorStore.StoreEmbeddingsAsync(
-                    processingResult.Document.Id,
-                    processingResult.Document.Chunks,
-                    cancellationToken);
-            }
+            await _vectorStore.StoreBatchDocumentsAsync([processingResult.Document], cancellationToken);
+            result.EmbeddingsGenerated = processingResult.Document.Chunks.Count(chunk => chunk.Embedding is { Length: > 0 });
 
             // 3b. Update graph database (document + chunks)
             try
@@ -968,9 +939,9 @@ RETURN e.Name AS name, related";
             var result = new DocumentIngestionResult();
 
             // Process text as document
-            var processingResult = await _documentProcessor.ProcessTextAsync(content, title, options.ProcessingOptions, cancellationToken);
+            var processingResult = await _documentProcessor.ProcessTextAsync(content, title, options.EffectiveProcessingOptions(), cancellationToken);
             
-            if (!processingResult.Success)
+            if (!processingResult.Success || processingResult.Document is null)
             {
                 result.Success = false;
                 result.Message = processingResult.Errors.FirstOrDefault() ?? "Błąd przetwarzania dokumentu";
@@ -981,20 +952,8 @@ RETURN e.Name AS name, related";
             result.ProcessingResult = processingResult;
             result.DocumentId = processingResult.Document.Id;
 
-            // Store and process embeddings
-            await _vectorStore.StoreDocumentAsync(processingResult.Document, cancellationToken);
-
-            if (options.GenerateEmbeddings && processingResult.Document.Chunks.Any())
-            {
-                if (!string.IsNullOrWhiteSpace(options.ProcessingOptions.EmbeddingProviderOverride))
-                {
-                    processingResult.Document.Metadata["embeddingProviderOverride"] = options.ProcessingOptions.EmbeddingProviderOverride!;
-                }
-                result.EmbeddingsGenerated = await _vectorStore.StoreEmbeddingsAsync(
-                    processingResult.Document.Id,
-                    processingResult.Document.Chunks,
-                    cancellationToken);
-            }
+            await _vectorStore.StoreBatchDocumentsAsync([processingResult.Document], cancellationToken);
+            result.EmbeddingsGenerated = processingResult.Document.Chunks.Count(chunk => chunk.Embedding is { Length: > 0 });
 
             if (options.ExtractInsights)
             {
@@ -1099,9 +1058,9 @@ RETURN e.Name AS name, related";
         }
 
         // Reprocess using document processor
-        var result = await _documentProcessor.ReprocessDocumentAsync(existingDocument, options.ProcessingOptions, cancellationToken);
+        var result = await _documentProcessor.ReprocessDocumentAsync(existingDocument, options.EffectiveProcessingOptions(), cancellationToken);
         
-        if (!result.Success)
+        if (!result.Success || result.Document is null)
         {
             return new DocumentIngestionResult
             {
@@ -1111,16 +1070,15 @@ RETURN e.Name AS name, related";
             };
         }
 
-        // Update in vector store
-        await _vectorStore.UpdateDocumentAsync(result.Document, cancellationToken);
-
-        // Regenerate embeddings
-        await _vectorStore.DeleteDocumentEmbeddingsAsync(documentId, cancellationToken);
-        
-        var embeddingsCount = await _vectorStore.StoreEmbeddingsAsync(
-            documentId,
-            result.Document.Chunks,
-            cancellationToken);
+        if (!await _vectorStore.ReplaceDocumentIndexAsync(result.Document, cancellationToken))
+        {
+            return new DocumentIngestionResult
+            {
+                DocumentId = documentId, Success = false,
+                Message = "Dokument zmienił się podczas pracy. Wczytaj jego bieżącą wersję."
+            };
+        }
+        var embeddingsCount = result.Document.Chunks.Count(chunk => chunk.Embedding is { Length: > 0 });
 
         return new DocumentIngestionResult
         {
@@ -1211,26 +1169,17 @@ RETURN e.Name AS name, related";
 
     public async Task<RAGSystemStatistics> GetSystemStatisticsAsync(CancellationToken cancellationToken = default)
     {
+        var (generation, search) = _timings.Read(_tenantProvider.TenantId);
         var vectorStats = await _vectorStore.GetStatisticsAsync(cancellationToken);
         
         return new RAGSystemStatistics
         {
             VectorStore = vectorStats,
-            LLM = new LLMStatistics
-            {
-                TotalQueries = _totalQueries,
-                AverageResponseTime = _responseTimeHistory.Any() ? _responseTimeHistory.Average() : 0,
-                QueryTypes = new Dictionary<string, int>(_queryTypeStats)
-            },
-            Search = new SearchStatistics
-            {
-                TotalSearches = _totalQueries,
-                AverageSearchTime = _responseTimeHistory.Any() ? _responseTimeHistory.Average() / 2 : 0,
-                SearchTypes = new Dictionary<string, int>(_queryTypeStats)
-            },
+            LLM = generation,
+            Search = search,
             Usage = new UsageStatistics
             {
-                TotalQueries = _totalQueries,
+                TotalQueries = search.TotalSearches,
                 SystemStartTime = _systemStartTime,
                 DocumentsProcessed = vectorStats.TotalDocuments
             }
@@ -1415,21 +1364,6 @@ RETURN e.Name AS name, related";
         var sourceCountFactor = Math.Min(searchResults.Results.Count / 5.0, 1.0);
 
         return (searchConfidence * 0.4 + llmConfidence * 0.4 + sourceCountFactor * 0.2);
-    }
-
-    private static void UpdateStatistics(string query, TimeSpan responseTime, RAGMode mode)
-    {
-        _totalQueries++;
-        _responseTimeHistory.Add(responseTime.TotalMilliseconds);
-        
-        // Keep only last 1000 response times
-        if (_responseTimeHistory.Count > 1000)
-        {
-            _responseTimeHistory.RemoveAt(0);
-        }
-
-        var queryType = mode.ToString();
-        _queryTypeStats[queryType] = _queryTypeStats.GetValueOrDefault(queryType, 0) + 1;
     }
 
     private async Task<ServiceHealthStatus> CheckEmbeddingServiceHealth(CancellationToken cancellationToken)

@@ -1,5 +1,6 @@
 using RAGAdminPanel.Data;
 using RAGAdminPanel.Models;
+using RAGAdminPanel.Fragments;
 using Microsoft.EntityFrameworkCore;
 using System.Diagnostics;
 using System.Text.RegularExpressions;
@@ -18,21 +19,17 @@ public class SemanticSearchService : ISemanticSearchService
     private readonly ISettingsService? _settingsService;
     private readonly IDbContextFactory<RAGDbContext> _dbFactory;
     private readonly ILogger<SemanticSearchService> _logger;
-    private readonly ILLMService _llmService;
+    private readonly ILLMService? _llmService;
     private readonly ILLMRerankerService? _llmReranker;
     private readonly ICohereRerankService? _cohereReranker;
     private readonly ITenantProvider _tenantProvider;
-
-    // Cache dla częstych zapytań
-    private static readonly Dictionary<string, (SemanticSearchResult Result, DateTime CachedAt)> _queryCache = new();
-    private static readonly TimeSpan CacheExpiry = TimeSpan.FromMinutes(10);
 
     public SemanticSearchService(
         IVectorStoreService vectorStore,
         IEmbeddingService embeddingService,
         IDbContextFactory<RAGDbContext> dbContextFactory,
         ILogger<SemanticSearchService> logger,
-        ILLMService llmService,
+        ILLMService? llmService,
         ILLMRerankerService? llmReranker = null,
         ICohereRerankService? cohereReranker = null,
         IEmbeddingServiceResolver? embeddingResolver = null,
@@ -51,60 +48,45 @@ public class SemanticSearchService : ISemanticSearchService
         _tenantProvider = tenantProvider ?? new TenantProvider();
     }
 
-    public async Task<SemanticSearchResult> SearchAsync(string query, SearchOptions? options = null, CancellationToken cancellationToken = default)
+    private async Task<string> EffectiveQueryAsync(string query, SearchOptions options, CancellationToken ct)
     {
-        var stopwatch = Stopwatch.StartNew();
-        options ??= new SearchOptions();
-
-        _logger.LogInformation("Rozpoczynanie semantic search dla zapytania: '{Query}'", query);
-
+        ct.ThrowIfCancellationRequested();
+        if (!options.RewriteQuery || _llmService is null || string.IsNullOrWhiteSpace(query)) return query;
         try
         {
-            // Wstępne przeformułowanie zapytania (krótkie, z timeoutem)
-            var effectiveQuery = query;
-            try
-            {
-                using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(400));
-                using var linked = CancellationTokenSource.CreateLinkedTokenSource(cts.Token, cancellationToken);
-                var suggestion = await _llmService.AnalyzeAndImproveQueryAsync(query, linked.Token);
-                if (!string.IsNullOrWhiteSpace(suggestion?.ImprovedQuery))
-                {
-                    effectiveQuery = suggestion.ImprovedQuery.Trim();
-                }
-            }
-            catch { /* fallback: użyj oryginału */ }
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromMilliseconds(400));
+            var suggestion = await _llmService.AnalyzeAndImproveQueryAsync(query, timeout.Token);
+            if (!string.IsNullOrWhiteSpace(suggestion?.ImprovedQuery)) return suggestion.ImprovedQuery.Trim();
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            _logger.LogDebug("Użyto pierwotnego zapytania ({Kind}).", ex.GetType().Name);
+        }
+        ct.ThrowIfCancellationRequested();
+        return query;
+    }
 
-            // Override szybkim modelem analizy jeśli włączono w UI Settings (tylko do logów)
-            string? analysisProviderInfo = null;
-            try
-            {
-                await using var db = await _dbFactory.CreateTenantDbContextAsync(_tenantProvider, cancellationToken);
-                var ui = await db.UiSettings.AsNoTracking().OrderByDescending(x => x.UpdatedAt).FirstOrDefaultAsync(cancellationToken);
-                if (ui is not null && !string.IsNullOrWhiteSpace(ui.Data))
-                {
-                    using var jd = JsonDocument.Parse(ui.Data);
-                    var root = jd.RootElement;
-                    if (root.TryGetProperty("AnalysisProvider", out var ap))
-                    {
-                        analysisProviderInfo = ap.GetString();
-                    }
-                }
-            }
-            catch { }
+    public async Task<SemanticSearchResult> SearchAsync(
+        string query, SearchOptions? options = null, CancellationToken cancellationToken = default)
+    {
+        options ??= new SearchOptions();
+        if (options.MaxResults <= 0 || string.IsNullOrWhiteSpace(query))
+            return new() { Query = query, Options = options };
+        string effective = await EffectiveQueryAsync(query, options, cancellationToken);
+        return await SearchCoreAsync(query, effective, options, cancellationToken);
+    }
 
-            // Sprawdź cache
-            var cacheKey = $"{effectiveQuery}_{options.SimilarityThreshold}_{options.MaxResults}";
-            if (_queryCache.TryGetValue(cacheKey, out var cached) && 
-                DateTime.UtcNow - cached.CachedAt < CacheExpiry)
+    private async Task<SemanticSearchResult> SearchCoreAsync(
+        string query, string effectiveQuery, SearchOptions options, CancellationToken cancellationToken)
+    {
+        var stopwatch = Stopwatch.StartNew();
+        try
+        {
+            var result = new SemanticSearchResult
             {
-                _logger.LogDebug("Zwracanie wyniku z cache dla zapytania: '{Query}'", query);
-                cached.Result.Metadata.UsedCache = true;
-                return cached.Result;
-            }
-
-            var result = new SemanticSearchResult 
-            { 
-                Query = effectiveQuery, 
+                Query = effectiveQuery,
                 Options = options,
                 Metadata = new SearchMetadata { SearchStrategy = "Semantic" }
             };
@@ -121,7 +103,7 @@ public class SemanticSearchService : ISemanticSearchService
             if (_settingsService != null && _embeddingResolver != null)
             {
                 var prefs = await _settingsService.GetEmbeddingPreferencesAsync(cancellationToken: cancellationToken);
-                embProvider = _embeddingResolver.Get(prefs.Provider);
+                embProvider = await _embeddingResolver.GetAsync(prefs.Provider, cancellationToken);
             }
             var queryEmbedding = await embProvider.GenerateEmbeddingAsync(effectiveQuery, cancellationToken);
             embeddingStopwatch.Stop();
@@ -151,7 +133,8 @@ public class SemanticSearchService : ISemanticSearchService
             result.TotalFound = searchResults.TotalFound;
 
             // 4. Dodaj highlights
-            await AddHighlightsToResults(result.Results, query, cancellationToken);
+            if (!options.OnePassagePerDocument)
+                await AddHighlightsToResults(result.Results, query, cancellationToken);
 
             // 5. Reranking jeśli włączony
             if (options.UseReranking)
@@ -167,13 +150,11 @@ public class SemanticSearchService : ISemanticSearchService
             }
 
             // 6. Generuj sugerowane zapytania
-            result.SuggestedQueries = await GenerateSuggestedQueries(query, result.Results, cancellationToken);
+            if (!options.OnePassagePerDocument)
+                result.SuggestedQueries = await GenerateSuggestedQueries(query, result.Results, cancellationToken);
 
             stopwatch.Stop();
             result.SearchTime = stopwatch.Elapsed;
-
-            // Cache wynik
-            _queryCache[cacheKey] = (result, DateTime.UtcNow);
 
             _logger.LogInformation("Semantic search ukończony w {ElapsedMs}ms, znaleziono {ResultCount} wyników",
                 stopwatch.ElapsedMilliseconds, result.Results.Count);
@@ -192,117 +173,32 @@ public class SemanticSearchService : ISemanticSearchService
         var stopwatch = Stopwatch.StartNew();
         options ??= new SearchOptions();
 
-        var result = new SemanticSearchResult 
-        { 
+        var result = new SemanticSearchResult
+        {
             Options = options,
             Metadata = new SearchMetadata { SearchStrategy = "EmbeddingVector" }
         };
 
         try
         {
-            // Wyszukaj w vector store
-            List<SimilaritySearchResult> searchResults;
-            if (options.BotId.HasValue)
-            {
-                int? efOverride = null;
-                if (options.MetadataFilters.TryGetValue("ef_search_override", out var efObj))
-                {
-                    if (efObj is int i) efOverride = i; else if (efObj is string s && int.TryParse(s, out var isv)) efOverride = isv;
-                }
-                if (efOverride.HasValue)
-                {
-                    searchResults = await _vectorStore.SearchSimilarForBotAsync(
-                        options.BotId.Value,
-                        queryEmbedding,
-                        options.SimilarityThreshold,
-                        options.MaxResults,
-                        options.EmbeddingModel,
-                        efOverride.Value,
-                        cancellationToken);
-                }
-                else
-                {
-                    searchResults = await _vectorStore.SearchSimilarForBotAsync(
-                        options.BotId.Value,
-                        queryEmbedding,
-                        options.SimilarityThreshold,
-                        options.MaxResults,
-                        options.EmbeddingModel,
-                        cancellationToken);
-                }
-            }
-            else
-            {
-                // opcjonalny ef_search override z metadanych
-                int? efOverride = null;
-                if (options.MetadataFilters.TryGetValue("ef_search_override", out var efObj))
-                {
-                    if (efObj is int i) efOverride = i; else if (efObj is string s && int.TryParse(s, out var isv)) efOverride = isv;
-                }
-                if (efOverride.HasValue)
-                {
-                    searchResults = await _vectorStore.SearchSimilarAsync(
-                        queryEmbedding,
-                        options.SimilarityThreshold,
-                        options.MaxResults,
-                        options.EmbeddingModel,
-                        efOverride.Value,
-                        cancellationToken);
-                }
-                else
-                {
-                    searchResults = await _vectorStore.SearchSimilarAsync(
-                        queryEmbedding,
-                        options.SimilarityThreshold,
-                        options.MaxResults,
-                        options.EmbeddingModel,
-                        cancellationToken);
-                }
-            }
+            int? efOverride = null;
+            if (options.MetadataFilters.TryGetValue("ef_search_override", out var value) &&
+                int.TryParse(value?.ToString(), out var ef)) efOverride = ef;
 
+            var searchResults = await _vectorStore.SearchByOptionsAsync(
+                queryEmbedding, options, efOverride, cancellationToken);
             result.TotalFound = searchResults.Count;
 
-            // Konwertuj na SearchResultItem
-            var items = new List<SearchResultItem>();
-
-            foreach (var searchResult in searchResults)
-            {
-                var item = new SearchResultItem
-                {
-                    Id = searchResult.Id,
-                    DocumentId = searchResult.DocumentId,
-                    DocumentTitle = searchResult.DocumentTitle,
-                    Content = searchResult.Content,
-                    SimilarityScore = searchResult.SimilarityScore,
-                    ChunkIndex = searchResult.ChunkIndex,
-                    EmbeddingModel = searchResult.EmbeddingModel,
-                    DocumentType = searchResult.DocumentType,
-                    CreatedAt = searchResult.CreatedAt,
-                    MatchInfo = new MatchInfo 
-                    { 
-                        MatchType = MatchType.Semantic,
-                        Confidence = searchResult.SimilarityScore
-                    }
-                };
-
-                // Dodaj kontekst jeśli włączony
-                if (options.IncludeContext)
-                {
-                    item.ExtendedContext = await GetExtendedContext(searchResult.DocumentId, searchResult.ChunkIndex, options.ContextChunks, cancellationToken);
-                }
-
-                items.Add(item);
-            }
-
-            // Filtruj według opcji
-            items = await ApplyFilters(items, options, cancellationToken);
-
+            var items = searchResults.Select(SearchResultItem.FromVector).ToList();
+            if (options.IncludeContext && items.Count > 0)
+                await AddContextAsync(items, options.ContextChunks, cancellationToken);
             result.Results = items;
             stopwatch.Stop();
             result.SearchTime = stopwatch.Elapsed;
 
             return result;
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Błąd podczas wyszukiwania po embeddingu");
@@ -319,39 +215,20 @@ public class SemanticSearchService : ISemanticSearchService
 
         try
         {
-            // 0. Query rewrite (krótkie, bezblokujące – fallback do oryginału)
-            var rewrittenQuery = query;
-            try
-            {
-                using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(400));
-                using var linked = CancellationTokenSource.CreateLinkedTokenSource(cts.Token, cancellationToken);
-                var suggestion = await _llmService.AnalyzeAndImproveQueryAsync(query, linked.Token);
-                if (!string.IsNullOrWhiteSpace(suggestion?.ImprovedQuery))
-                {
-                    rewrittenQuery = suggestion.ImprovedQuery.Trim();
-                }
-                // TODO: w przyszłości można tu też przenieść suggested filters do SearchOptions
-            }
-            catch { /* fallback: użyj oryginalnego query */ }
+            cancellationToken.ThrowIfCancellationRequested();
+            if (options.MaxResults <= 0 || string.IsNullOrWhiteSpace(query))
+                return new() { Query = query, Options = options };
 
-            // 1. Semantic search (na rewrittenQuery)
-            var semanticTask = SearchAsync(rewrittenQuery, options, cancellationToken);
-
-            // 2. Full-text search (na rewrittenQuery)
-            var fulltextTask = _vectorStore.SearchDocumentsAsync(rewrittenQuery, options.MaxResults, cancellationToken);
-
+            // Resolve one query and one document scope for both result lists.
+            var rewrittenQuery = await EffectiveQueryAsync(query, options, cancellationToken);
+            var semanticTask = SearchCoreAsync(query, rewrittenQuery, options.ForHybridRanking(), cancellationToken);
+            var fulltextTask = _vectorStore.SearchDocumentsAsync(rewrittenQuery, options, cancellationToken);
             await Task.WhenAll(semanticTask, fulltextTask);
-
             var semanticResults = await semanticTask;
             var fulltextResults = await fulltextTask;
 
-            // 3. Połącz wyniki z wagami
-            var combinedResults = CombineHybridResults(
-                semanticResults.Results,
-                fulltextResults,
-                options.SemanticWeight,
-                options.FusionStrategy,
-                options.RrfK);
+            var combinedResults = HybridRanking.Combine(
+                semanticResults.Results, fulltextResults, options, rewrittenQuery, DateTime.UtcNow);
             if (options.EnableVerboseLogging)
             {
                 // Log: normalizacja FTS (min/max), top-5 połączonych wyników, ich komponenty
@@ -373,13 +250,18 @@ public class SemanticSearchService : ISemanticSearchService
                 Query = query,
                 Results = combinedResults,
                 Options = options,
-                TotalFound = semanticResults.TotalFound + fulltextResults.Count,
-                Metadata = new SearchMetadata 
-                { 
+                TotalFound = semanticResults.Results.Select(item => item.DocumentId)
+                    .Union(fulltextResults.Select(doc => doc.Id)).Count(),
+                Metadata = new SearchMetadata
+                {
                     SearchStrategy = "Hybrid",
                     UsedEmbeddingModel = semanticResults.Metadata.UsedEmbeddingModel
                 }
             };
+
+            if (options.IncludeContext) await AddContextAsync(result.Results, options.ContextChunks, cancellationToken);
+            await AddHighlightsToResults(result.Results, query, cancellationToken);
+            result.SuggestedQueries = await GenerateSuggestedQueries(query, result.Results, cancellationToken);
 
             // Uzupełnij metryki hybrydy (po utworzeniu result)
             var ftRanksRaw = fulltextResults
@@ -429,7 +311,7 @@ public class SemanticSearchService : ISemanticSearchService
         var queryEmbedding = firstEmbedding.Embedding.ToArray();
 
         var result = await SearchByEmbeddingAsync(queryEmbedding, options, cancellationToken);
-        
+
         // Usuń oryginalny dokument z wyników
         result.Results = result.Results.Where(r => r.DocumentId != documentId).ToList();
         result.Query = $"Similar to document: {documentId}";
@@ -438,15 +320,15 @@ public class SemanticSearchService : ISemanticSearchService
     }
 
     public async Task<List<SearchResultItem>> RerankResultsAsync(
-        List<SearchResultItem> originalResults, 
-        string query, 
+        List<SearchResultItem> originalResults,
+        string query,
         RerankingStrategy rerankingStrategy = RerankingStrategy.Semantic,
         CancellationToken cancellationToken = default)
     {
         if (!originalResults.Any() || rerankingStrategy == RerankingStrategy.None)
             return originalResults;
 
-        _logger.LogDebug("Rerankowanie {ResultCount} wyników używając strategii {Strategy}", 
+        _logger.LogDebug("Rerankowanie {ResultCount} wyników używając strategii {Strategy}",
             originalResults.Count, rerankingStrategy);
 
         try
@@ -526,64 +408,49 @@ public class SemanticSearchService : ISemanticSearchService
 
     #region Private Methods
 
-    private async Task<string?> GetExtendedContext(Guid documentId, int chunkIndex, int contextChunks, CancellationToken cancellationToken)
+    private sealed class Neighbor
     {
-        try
-        {
-            await using var dbB = await _dbFactory.CreateTenantDbContextAsync(_tenantProvider, cancellationToken);
-            var contextEmbeddings = await dbB.DocumentEmbeddings
-                .Where(e => e.DocumentId == documentId)
-                .Where(e => e.ChunkIndex >= chunkIndex - contextChunks && e.ChunkIndex <= chunkIndex + contextChunks)
-                .OrderBy(e => e.ChunkIndex)
-                .Select(e => e.Content)
-                .ToListAsync(cancellationToken);
-
-            return string.Join(" ... ", contextEmbeddings);
-        }
-        catch
-        {
-            return null;
-        }
+        public int Position { get; set; }
+        public string Content { get; set; } = "";
+        public int? StartPosition { get; set; }
+        public int? EndPosition { get; set; }
     }
 
-    private async Task<List<SearchResultItem>> ApplyFilters(List<SearchResultItem> items, SearchOptions options, CancellationToken cancellationToken)
+    private async Task AddContextAsync(List<SearchResultItem> items, int contextChunks, CancellationToken ct)
     {
-        var filtered = items.AsEnumerable();
+        ct.ThrowIfCancellationRequested();
+        foreach (var item in items) item.ExtendedContext = item.Content;
+        if (contextChunks <= 0) return;
+        var matches = items.Where(item => item.MatchInfo.MatchType != MatchType.Keyword).ToArray();
+        if (matches.Length == 0) return;
 
-        // Filtr typu dokumentu
-        if (options.DocumentTypes.Any())
+        // Pair each hit with its own index, document and model. A cartesian
+        // product of document ids and indices can read unrelated paragraphs.
+        const string query = """
+            SELECT DISTINCT ON (requested.pos, neighbor.chunk_index)
+                   requested.pos::int AS "Position",
+                   neighbor.source_start AS "StartPosition", neighbor.source_end AS "EndPosition",
+                   neighbor.content AS "Content"
+            FROM unnest(@ids::uuid[]) WITH ORDINALITY AS requested(id, pos)
+            JOIN document_embeddings hit ON hit.id = requested.id AND hit.tenant_id = @tenant
+            JOIN document_embeddings neighbor
+              ON neighbor.tenant_id = hit.tenant_id AND neighbor.document_id = hit.document_id
+             AND neighbor.embedding_model = hit.embedding_model
+             AND neighbor.chunk_index BETWEEN hit.chunk_index::bigint - @radius AND hit.chunk_index::bigint + @radius
+             AND (neighbor.chunk_index <> hit.chunk_index OR neighbor.id = hit.id)
+            ORDER BY requested.pos, neighbor.chunk_index, neighbor.created_at DESC, neighbor.id
+            """;
+        await using var db = await _dbFactory.CreateTenantDbContextAsync(_tenantProvider, ct);
+        var rows = await db.Database.SqlQueryRaw<Neighbor>(query,
+            new Npgsql.NpgsqlParameter("tenant", db.TenantId),
+            new Npgsql.NpgsqlParameter("ids", matches.Select(hit => hit.Id).ToArray()),
+            new Npgsql.NpgsqlParameter("radius", contextChunks)).ToListAsync(ct);
+        foreach (var group in rows.GroupBy(row => row.Position))
         {
-            filtered = filtered.Where(item => options.DocumentTypes.Contains(item.DocumentType));
+            ct.ThrowIfCancellationRequested();
+            matches[group.Key - 1].ExtendedContext = PassageContext.Join(
+                group.Select(row => (row.StartPosition, row.EndPosition, row.Content)));
         }
-
-        // Filtr typów plików (alias dokumentu)
-        if (options.FileTypes.Any())
-        {
-            filtered = filtered.Where(item => options.FileTypes.Contains(item.DocumentType, StringComparer.OrdinalIgnoreCase));
-        }
-
-        // Filtr daty
-        if (options.CreatedAfter.HasValue)
-        {
-            filtered = filtered.Where(item => item.CreatedAt >= options.CreatedAfter.Value);
-        }
-
-        if (options.DocCreatedAfter.HasValue)
-        {
-            filtered = filtered.Where(item => item.CreatedAt >= options.DocCreatedAfter.Value);
-        }
-        if (options.DocCreatedBefore.HasValue)
-        {
-            filtered = filtered.Where(item => item.CreatedAt <= options.DocCreatedBefore.Value);
-        }
-
-        // Filtr tytułu
-        if (options.TitleIncludes.Any())
-        {
-            filtered = filtered.Where(item => options.TitleIncludes.Any(t => item.DocumentTitle.Contains(t, StringComparison.OrdinalIgnoreCase)));
-        }
-
-        return filtered.ToList();
     }
 
     private async Task AddHighlightsToResults(List<SearchResultItem> results, string query, CancellationToken cancellationToken)
@@ -607,10 +474,11 @@ public class SemanticSearchService : ISemanticSearchService
 
             foreach (Match match in matches.Take(2)) // Maksymalnie 2 match per keyword
             {
-                var start = Math.Max(0, match.Index - 50);
-                var length = Math.Min(100, content.Length - start);
-                var highlight = content.Substring(start, length);
-                
+                var excerpt = SourceExcerpt.At(content, match.Index, 100);
+                var start = excerpt.Start;
+                var length = excerpt.End - excerpt.Start;
+                var highlight = content[excerpt.Range];
+
                 if (start > 0) highlight = "..." + highlight;
                 if (start + length < content.Length) highlight = highlight + "...";
 
@@ -620,131 +488,6 @@ public class SemanticSearchService : ISemanticSearchService
 
         return highlights.Distinct().ToList();
     }
-
-    private List<SearchResultItem> CombineHybridResults(
-        List<SearchResultItem> semanticResults,
-        List<Models.Document> fulltextResults,
-        double semanticWeight,
-        FusionStrategy fusionStrategy,
-        int rrfK)
-    {
-        // 1) Zbuduj mapę FT rank per DocumentId i znormalizuj do [0,1]
-        var ftScoresByDoc = new Dictionary<Guid, double>();
-        var ftRanks = new List<double>();
-        foreach (var doc in fulltextResults)
-        {
-            if (doc.Metadata != null && doc.Metadata.TryGetValue("fulltext_rank", out var rObj))
-            {
-                if (rObj is double d) ftRanks.Add(d);
-                else if (rObj is float f) ftRanks.Add(f);
-                else if (rObj is JsonElement je && je.ValueKind == JsonValueKind.Number && je.TryGetDouble(out var jd)) ftRanks.Add(jd);
-            }
-        }
-
-        double minRank = ftRanks.Count > 0 ? ftRanks.Min() : 0.0;
-        double maxRank = ftRanks.Count > 0 ? ftRanks.Max() : 1.0;
-        double denom = Math.Max(1e-9, maxRank - minRank);
-
-        foreach (var doc in fulltextResults)
-        {
-            double raw = 0.0;
-            if (doc.Metadata != null && doc.Metadata.TryGetValue("fulltext_rank", out var rObj))
-            {
-                if (rObj is double d) raw = d;
-                else if (rObj is float f) raw = f;
-                else if (rObj is JsonElement je && je.ValueKind == JsonValueKind.Number && je.TryGetDouble(out var jd)) raw = jd;
-            }
-            var norm = denom > 0 ? (raw - minRank) / denom : 0.0;
-            ftScoresByDoc[doc.Id] = Math.Clamp(norm, 0.0, 1.0);
-        }
-
-        // 2) Połącz wyniki per DocumentId, wybierając najlepszy chunk semantic jako reprezentanta
-        var byDoc = new Dictionary<Guid, SearchResultItem>();
-        var ftWeight = 1.0 - semanticWeight;
-        const double recencyWeight = 0.15; // lekki boost świeżości
-        var now = DateTime.UtcNow;
-
-        // Najpierw rozważ semantic – mają SimilarityScore w [0,1]
-        foreach (var item in semanticResults)
-        {
-            var ftScore = ftScoresByDoc.GetValueOrDefault(item.DocumentId, 0.0);
-            var days = Math.Max(0, (now - item.CreatedAt).TotalDays);
-            var recency = Math.Max(0.0, 1.0 - (days / 365.0));
-
-            var combined = (semanticWeight * item.SimilarityScore) + (ftWeight * ftScore) + (recencyWeight * recency);
-
-            // Ustaw metadane matchu
-            item.MatchInfo.MatchType = ftScoresByDoc.ContainsKey(item.DocumentId) ? MatchType.Hybrid : MatchType.Semantic;
-            item.RerankScore = combined;
-
-            if (!byDoc.TryGetValue(item.DocumentId, out var existing) || (existing.RerankScore ?? 0) < combined)
-            {
-                byDoc[item.DocumentId] = item;
-            }
-        }
-
-        // Teraz dołącz dokumenty które wystąpiły tylko w FT
-        foreach (var doc in fulltextResults)
-        {
-            if (byDoc.ContainsKey(doc.Id)) continue; // już reprezentowane przez semantic
-
-            var ftScore = ftScoresByDoc.GetValueOrDefault(doc.Id, 0.0);
-            var days = Math.Max(0, (now - doc.CreatedAt).TotalDays);
-            var recency = Math.Max(0.0, 1.0 - (days / 365.0));
-            var combined = (ftWeight * ftScore) + (recencyWeight * recency);
-
-            var snippet = doc.Content.Length > 500 ? doc.Content.Substring(0, 500) + "..." : doc.Content;
-            var item = new SearchResultItem
-            {
-                Id = Guid.NewGuid(),
-                DocumentId = doc.Id,
-                DocumentTitle = doc.Title,
-                Content = snippet,
-                SimilarityScore = 0.0,
-                DocumentType = doc.FileType,
-                CreatedAt = doc.CreatedAt,
-                MatchInfo = new MatchInfo { MatchType = MatchType.Keyword, Confidence = ftScore },
-                RerankScore = combined,
-                Metadata = new Dictionary<string, object> { ["fulltext_norm"] = ftScore }
-            };
-
-            byDoc[doc.Id] = item;
-        }
-
-        // 3) Połącz wg strategii (Weighted już policzony w RerankScore)
-        IEnumerable<SearchResultItem> ordered;
-        if (fusionStrategy == FusionStrategy.RRF)
-        {
-            // RRF: 1/(k + rank_sem) + 1/(k + rank_ft)
-            var k = Math.Max(1, rrfK);
-            var semRankDict = semanticResults
-                .GroupBy(s => s.DocumentId)
-                .ToDictionary(g => g.Key, g => g.OrderByDescending(x => x.SimilarityScore).Select((x, i) => i + 1).First());
-            var ftRankOrder = fulltextResults
-                .Select((d, i) => new { d.Id, Rank = i + 1 })
-                .GroupBy(x => x.Id)
-                .ToDictionary(g => g.Key, g => g.Select(x => x.Rank).First());
-
-            foreach (var kv in byDoc.ToList())
-            {
-                var docId = kv.Key;
-                var semRank = semRankDict.GetValueOrDefault(docId, int.MaxValue / 2);
-                var ftRank = ftRankOrder.GetValueOrDefault(docId, int.MaxValue / 2);
-                var rrf = (1.0 / (k + semRank)) + (1.0 / (k + ftRank));
-                byDoc[docId].RerankScore = rrf;
-            }
-            ordered = byDoc.Values.OrderByDescending(x => x.RerankScore ?? x.SimilarityScore);
-        }
-        else
-        {
-            ordered = byDoc.Values.OrderByDescending(x => x.RerankScore ?? x.SimilarityScore);
-        }
-
-        // Limit kandydatów przekazywanych dalej (np. do reranku)
-        return ordered.Take(Math.Max(10, Math.Min(60, byDoc.Count))).ToList();
-    }
-
-
 
     private async Task<List<string>> GenerateSuggestedQueries(string originalQuery, List<SearchResultItem> results, CancellationToken cancellationToken)
     {
@@ -813,7 +556,7 @@ public class SemanticSearchService : ISemanticSearchService
     private QueryComplexity DetermineComplexity(string query)
     {
         var wordCount = query.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length;
-        
+
         return wordCount switch
         {
             <= 3 => QueryComplexity.Simple,
@@ -851,7 +594,7 @@ public class SemanticSearchService : ISemanticSearchService
         {
             rephrasings.Add(string.Join(" ", keywords));
             rephrasings.Add(string.Join(" OR ", keywords));
-            
+
             if (keywords.Count >= 3)
             {
                 rephrasings.Add(string.Join(" ", keywords.Take(2)) + " przykład");
@@ -869,8 +612,8 @@ public class SemanticSearchService : ISemanticSearchService
     /// Semantic reranking - ponowna ocena na podstawie podobieństwa
     /// </summary>
     private async Task<List<SearchResultItem>> SemanticRerank(
-        List<SearchResultItem> results, 
-        string query, 
+        List<SearchResultItem> results,
+        string query,
         CancellationToken cancellationToken)
     {
         try
@@ -926,27 +669,27 @@ public class SemanticSearchService : ISemanticSearchService
     /// Combined reranking - kombinacja różnych czynników
     /// </summary>
     private async Task<List<SearchResultItem>> CombinedRerank(
-        List<SearchResultItem> results, 
-        string query, 
+        List<SearchResultItem> results,
+        string query,
         CancellationToken cancellationToken)
     {
         try
         {
             // Kombinacja: 60% similarity, 30% recency, 10% popularity
             var now = DateTime.UtcNow;
-            
+
             foreach (var result in results)
             {
                 var daysSinceCreation = (now - result.CreatedAt).TotalDays;
                 var recencyScore = Math.Max(0, 1.0 - (daysSinceCreation / 365)); // Score spada przez rok
                 var popularityScore = Math.Min(1.0, daysSinceCreation / 30); // Popularity rośnie przez miesiąc
-                
-                result.RerankScore = 
-                    (0.6 * result.SimilarityScore) + 
-                    (0.3 * recencyScore) + 
+
+                result.RerankScore =
+                    (0.6 * result.SimilarityScore) +
+                    (0.3 * recencyScore) +
                     (0.1 * popularityScore);
             }
-            
+
             return results.OrderByDescending(r => r.RerankScore ?? r.SimilarityScore).ToList();
         }
         catch (Exception ex)
@@ -960,8 +703,8 @@ public class SemanticSearchService : ISemanticSearchService
     /// LLM-based reranking używający OpenAI/Claude/Gemini/Grok
     /// </summary>
     private async Task<List<SearchResultItem>> LLMRerank(
-        List<SearchResultItem> results, 
-        string query, 
+        List<SearchResultItem> results,
+        string query,
         CancellationToken cancellationToken)
     {
         if (_llmReranker == null)
@@ -994,10 +737,10 @@ public class SemanticSearchService : ISemanticSearchService
             {
                 var chunk = rerankedChunks[i];
                 var originalResult = results.First(r => r.Id == chunk.Id);
-                
+
                 originalResult.RerankScore = chunk.LLMRelevanceScore ?? originalResult.SimilarityScore;
                 originalResult.Metadata["LLMReasoning"] = chunk.LLMReasoning ?? "";
-                
+
                 rerankedResults.Add(originalResult);
             }
 
@@ -1022,8 +765,8 @@ public class SemanticSearchService : ISemanticSearchService
     /// Cohere Rerank API reranking
     /// </summary>
     private async Task<List<SearchResultItem>> CohereRerank(
-        List<SearchResultItem> results, 
-        string query, 
+        List<SearchResultItem> results,
+        string query,
         CancellationToken cancellationToken)
     {
         if (_cohereReranker == null)
@@ -1047,12 +790,12 @@ public class SemanticSearchService : ISemanticSearchService
                 EmbeddingModel = r.EmbeddingModel,
                 CreatedAt = r.CreatedAt
             }).ToList();
-            
+
             var rerankedChunks = await _cohereReranker.RerankAsync(query, chunks, cancellationToken: cancellationToken);
 
             // Konwertuj z powrotem na SearchResultItem i ustaw RerankScore
             var finalResults = new List<SearchResultItem>();
-            
+
             foreach (var chunk in rerankedChunks)
             {
                 var originalResult = results.First(r => r.Id == chunk.Id);

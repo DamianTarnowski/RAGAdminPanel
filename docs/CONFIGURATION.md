@@ -1,5 +1,7 @@
 # ⚙️ Configuration Guide
 
+**Materiał archiwalny.** Ta notatka opisuje wcześniejszy etap projektu. Zobacz [aktualną dokumentację](README.md) i [zakres weryfikacji](TESTS.md).
+
 ## 📋 Overview
 System używa hierarchicznej konfiguracji z nadpisaniami per-środowisko.
 

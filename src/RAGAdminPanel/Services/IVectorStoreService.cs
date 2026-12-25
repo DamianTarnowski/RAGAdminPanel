@@ -9,6 +9,12 @@ namespace RAGAdminPanel.Services;
 /// </summary>
 public interface IVectorStoreService
 {
+    Task<List<SimilaritySearchResult>> SearchByOptionsAsync(
+        float[] queryEmbedding, SearchOptions options, int? efSearchOverride, CancellationToken cancellationToken = default);
+
+    Task<List<Models.Document>> SearchDocumentsAsync(
+        string query, SearchOptions options, CancellationToken cancellationToken = default);
+
     #region Document Operations
     
     /// <summary>
@@ -52,6 +58,8 @@ public interface IVectorStoreService
     /// <param name="cancellationToken">Token anulowania</param>
     /// <returns>True jeśli zaktualizowano</returns>
     Task<bool> UpdateDocumentAsync(Models.Document document, CancellationToken cancellationToken = default);
+
+    Task<bool> ReplaceDocumentIndexAsync(Models.Document document, CancellationToken cancellationToken = default);
     
     #endregion
 

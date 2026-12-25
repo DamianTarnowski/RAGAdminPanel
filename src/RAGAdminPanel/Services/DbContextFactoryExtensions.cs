@@ -12,8 +12,9 @@ namespace RAGAdminPanel.Services
             ITenantProvider tenantProvider,
             CancellationToken cancellationToken = default)
         {
+            var tenantId = tenantProvider.TenantId;
             var ctx = await factory.CreateDbContextAsync(cancellationToken);
-            ctx.TenantId = tenantProvider.TenantId;
+            ctx.TenantId = tenantId;
             return ctx;
         }
 

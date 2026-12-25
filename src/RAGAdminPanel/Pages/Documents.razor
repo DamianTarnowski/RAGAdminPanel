@@ -3,206 +3,105 @@
 @using RAGAdminPanel.Data
 @using Microsoft.EntityFrameworkCore
 @using RAGAdminPanel.Models
+@using RAGAdminPanel.Fragments
+@inject IVectorStoreService Store
 @using System.Text.Json
 @inject IDbContextFactory<RAGDbContext> DbFactory
+@inject ITenantProvider Tenant
+@inject IServiceScopeFactory Scopes
+@inject IDocumentProcessorService Processor
 @inject IRAGService RAG
 @inject ISnackbar Snackbar
 @inject IDialogService DialogService
 
-<PageTitle>Dokumenty</PageTitle>
+<PageTitle>Dokumenty · RAG Admin Panel</PageTitle>
+<div class="ra-heading">
+    <div>
+        <p class="ra-kicker">Biblioteka</p>
+        <h1>Dokumenty</h1>
+        <p>Dodaj pliki albo sprawdź ich podział przed zapisem.</p>
+    </div>
+    <a class="ra-btn" href="/">Wróć do biblioteki</a>
+</div>
 
-<MudText Typo="Typo.h3" GutterBottom="true">
-    <MudIcon Icon="Icons.Material.Filled.Description" /> Zarządzanie Dokumentami
-</MudText>
-<MudText Typo="Typo.subtitle1" Class="mb-4">
-    Upload, przetwarzanie i indeksowanie dokumentów do systemu RAG
-</MudText>
+<dl class="ra-summary" aria-label="Stan indeksu">
+    <div><dt>Dokumenty</dt><dd>@_totalDocuments</dd></div>
+    <div><dt>Fragmenty</dt><dd>@_totalChunks</dd></div>
+    <div><dt>Zapisane wektory</dt><dd>@_totalEmbeddings</dd></div>
+</dl>
 
-<MudGrid>
-    <MudItem xs="12" md="8">
-        <MudPaper Class="pa-4" Elevation="4">
-            <MudText Typo="Typo.h6" GutterBottom="true">
-                <MudIcon Icon="Icons.Material.Filled.CloudUpload" /> Upload Dokumentów
-            </MudText>
-            
-            <MudFileUpload T="IReadOnlyList<IBrowserFile>" 
-                          Accept=".pdf,.txt,.docx,.md" 
-                          FilesChanged="OnFilesChanged"
-                          MaximumFileCount="10">
-                <ActivatorContent>
-                    <MudButton HtmlTag="label"
-                              Variant="Variant.Filled"
-                              Color="Color.Primary"
-                              StartIcon="Icons.Material.Filled.CloudUpload"
-                              Disabled="@_isUploading">
-                        @if (_isUploading)
-                        {
-                            <MudProgressCircular Size="Size.Small" Indeterminate="true" Class="mr-2" />
-                            <MudText>Uploading...</MudText>
-                        }
-                        else
-                        {
-                            <MudText>Wybierz pliki do upload</MudText>
-                        }
-                    </MudButton>
-                </ActivatorContent>
-            </MudFileUpload>
-            
-            @if (_uploadedFiles.Any())
+<section class="ra-card" aria-labelledby="import-title">
+    <h2 id="import-title">Import do biblioteki</h2>
+    <label for="documents-input">Pliki PDF, DOCX, TXT, MD lub HTML</label>
+    <InputFile id="documents-input" @key="_pickerVersion" multiple accept=".pdf,.txt,.docx,.md,.html,.htm"
+               disabled="@_isProcessing" OnChange="OnFilesChanged" />
+    <p class="ra-note">Do 10 plików po 50 MiB. Kolejny wybór zastąpi bieżącą listę.</p>
+    @if (_uploadedFiles.Count > 0)
+    {
+        <ul class="ra-files">
+            @foreach (var file in _uploadedFiles)
             {
-                <MudText Typo="Typo.h6" Class="mt-4 mb-2">Uploaded pliki:</MudText>
-                <MudStack>
-                    @foreach (var file in _uploadedFiles)
-                    {
-                        <MudCard Elevation="1" Class="pa-3">
-                            <MudCardContent>
-                                <div style="display: flex; justify-content: space-between; align-items: center; width: 100%;">
-                                    <div>
-                                        <MudText Typo="Typo.body1">@file.Name</MudText>
-                                        <MudText Typo="Typo.body2" Color="Color.Secondary">
-                                            @FormatFileSize(file.Size) • @file.ContentType
-                                        </MudText>
-                                    </div>
-                                    <MudIconButton Icon="Icons.Material.Filled.Delete" 
-                                                  Color="Color.Error" 
-                                                  Size="Size.Small"
-                                                  OnClick="() => RemoveFile(file)" />
-                                </div>
-                            </MudCardContent>
-                        </MudCard>
-                    }
-                </MudStack>
-                
-                <MudButton Variant="Variant.Filled" 
-                          Color="Color.Success" 
-                          StartIcon="Icons.Material.Filled.Send"
-                          OnClick="ProcessFiles"
-                          Disabled="_isProcessing"
-                          Class="mt-3">
-                    @if (_isProcessing)
-                    {
-                        <MudProgressCircular Size="Size.Small" Indeterminate="true" Class="mr-2" />
-                        <MudText>Przetwarzanie...</MudText>
-                    }
-                    else
-                    {
-                        <MudText>Przetwórz dokumenty</MudText>
-                    }
-                </MudButton>
+                <li class="ra-line" @key="file">
+                    <span>@file.Name · @FormatFileSize(file.Size)</span>
+                    <button class="ra-inline" disabled="@_isProcessing" @onclick="() => RemoveFile(file)"
+                            aria-label="@($"Usuń z listy {file.Name}")">Usuń z listy</button>
+                </li>
             }
-        </MudPaper>
-    </MudItem>
+        </ul>
+    }
+    <div class="ra-fields">
+        <label>Limit fragmentu
+            <input id="part-size" type="number" min="1" @bind="_chunkSize" @bind:after="ResetComparison" disabled="@_isProcessing" />
+        </label>
+        <label>Część wspólna
+            <input id="part-overlap" type="number" min="0" @bind="_chunkOverlap" @bind:after="ResetComparison" disabled="@_isProcessing" />
+        </label>
+        <label>Model do indeksowania
+            <select @bind="_embeddingProviderOverride" disabled="@(!_generateEmbeddings || _isProcessing)">
+                <option value="(domyślny)">Z konfiguracji</option>
+                <option>Local</option><option>OpenAI</option><option>GoogleGemini</option><option>AzureOpenAI</option>
+            </select>
+        </label>
+    </div>
+    <label class="ra-check">
+        <input type="checkbox" @bind="_useSmartChunking" disabled="@_isProcessing" />Preferuj granice zdań i akapitów.
+    </label>
+    <label class="ra-check">
+        <input type="checkbox" @bind="_generateEmbeddings" disabled="@_isProcessing" />Oblicz wektory przy imporcie.
+    </label>
+    <label class="ra-check">
+        <input type="checkbox" @bind="_autoGraphLink" disabled="@_isProcessing" />Po imporcie wyszukaj powiązania w grafie przy użyciu modelu językowego.
+    </label>
+    <div class="ra-actions">
+        <button type="button" class="ra-btn" disabled="@(_isProcessing || _uploadedFiles.Count == 0)" @onclick="CompareChunking">
+            Porównaj podział
+        </button>
+        <button type="button" class="ra-btn primary" disabled="@(_isProcessing || _uploadedFiles.Count == 0)" @onclick="ProcessFiles">
+            @(_isProcessing ? "Przetwarzanie…" : "Importuj do biblioteki")
+        </button>
+    </div>
+    <p class="ra-note">Porównanie odczytuje pierwszy plik bez zapisu i bez wywołań modeli. Import może korzystać z płatnych usług.</p>
+    @if (_lastCompare is not null)
+    {
+        <div class="ra-comparison" role="status">
+            <h3>Podgląd · @_uploadedFiles.FirstOrDefault()?.Name</h3>
+            <table>
+                <thead><tr><th>Pomiar</th><th>Zdania i akapity</th><th>Stała długość</th></tr></thead>
+                <tbody>
+                    <tr><th>Fragmenty</th><td>@_lastCompare.SmartChunks</td><td>@_lastCompare.FixedChunks</td></tr>
+                    <tr><th>Średnia długość</th><td>@_lastCompare.SmartAvgLen</td><td>@_lastCompare.FixedAvgLen</td></tr>
+                    <tr><th>Powtórzone jednostki</th><td>@_lastCompare.SmartOverlap</td><td>@_lastCompare.FixedOverlap</td></tr>
+                </tbody>
+            </table>
+        </div>
+    }
+</section>
 
-    <MudItem xs="12" md="4">
-        <MudPaper Class="pa-4" Elevation="4">
-            <MudText Typo="Typo.h6" GutterBottom="true">
-                <MudIcon Icon="Icons.Material.Filled.Info" /> Statystyki
-            </MudText>
-            
-            <MudStack>
-                <MudCard Elevation="2" Class="pa-3">
-                    <MudCardContent>
-                        <MudText Typo="Typo.h4" Color="Color.Primary">@_totalDocuments</MudText>
-                        <MudText Typo="Typo.body2">Dokumenty w systemie</MudText>
-                    </MudCardContent>
-                </MudCard>
-                
-                <MudCard Elevation="2" Class="pa-3">
-                    <MudCardContent>
-                        <MudText Typo="Typo.h4" Color="Color.Success">@_totalChunks</MudText>
-                        <MudText Typo="Typo.body2">Chunki dokumentów</MudText>
-                    </MudCardContent>
-                </MudCard>
-                
-                <MudCard Elevation="2" Class="pa-3">
-                    <MudCardContent>
-                        <MudText Typo="Typo.h4" Color="Color.Info">@_totalEmbeddings</MudText>
-                        <MudText Typo="Typo.body2">Wygenerowane embeddingi</MudText>
-                    </MudCardContent>
-                </MudCard>
-            </MudStack>
-        </MudPaper>
-        
-        <MudPaper Class="pa-4 mt-4" Elevation="4">
-            <MudText Typo="Typo.h6" GutterBottom="true">
-                <MudIcon Icon="Icons.Material.Filled.Settings" /> Ustawienia przetwarzania
-            </MudText>
-            
-            <MudStack>
-                <MudTextField T="int" 
-                             Label="Rozmiar chunka" 
-                             @bind-Value="_chunkSize"
-                             Variant="Variant.Outlined" />
-                             
-                <MudTextField T="int" 
-                             Label="Nakładanie chunków" 
-                             @bind-Value="_chunkOverlap"
-                             Variant="Variant.Outlined" />
-                             
-                <MudSwitch T="bool" 
-                          @bind-Value="_useSmartChunking"
-                          Label="Inteligentne chunkowanie" 
-                          Color="Color.Primary" />
-
-                <MudSwitch T="bool"
-                           @bind-Value="_generateEmbeddings"
-                           Label="Generuj embeddingi"
-                           Color="Color.Secondary" />
-
-                <MudSwitch T="bool"
-                           @bind-Value="_autoGraphLink"
-                           Label="Autolink relacji w grafie (LLM) po ingestii"
-                           Color="Color.Info" />
-
-                <MudDivider Class="my-2" />
-                <MudText Typo="Typo.subtitle2">Provider embeddingów (override)</MudText>
-                <MudSelect T="string" @bind-Value="_embeddingProviderOverride" Dense="true" Variant="Variant.Outlined">
-                    <MudSelectItem T="string" Value='@("(domyślny)")'>(domyślny z konfiguracji)</MudSelectItem>
-                    <MudSelectItem T="string" Value='@("Local")'>Local</MudSelectItem>
-                    <MudSelectItem T="string" Value='@("OpenAI")'>OpenAI</MudSelectItem>
-                    <MudSelectItem T="string" Value='@("GoogleGemini")'>GoogleGemini</MudSelectItem>
-                    <MudSelectItem T="string" Value='@("AzureOpenAI")'>AzureOpenAI</MudSelectItem>
-                </MudSelect>
-                <MudText Typo="Typo.subtitle2">Tryb porównania</MudText>
-                <MudButton Variant="Variant.Outlined" Color="Color.Info" StartIcon="@Icons.Material.Filled.Science" OnClick="CompareChunking" Disabled="_isProcessing">
-                    Porównaj: Inteligentne vs Stałe rozmiary
-                </MudButton>
-                <MudText Typo="Typo.subtitle2" Class="mt-2">Metryki porównania (ostatni test)</MudText>
-                @if (_lastCompare is not null)
-                {
-                    <MudTable T="object" Dense="true">
-                        <HeaderContent>
-                            <MudTh></MudTh>
-                            <MudTh>Smart</MudTh>
-                            <MudTh>Fixed</MudTh>
-                        </HeaderContent>
-                        <RowTemplate>
-                            <MudTd>Chunki</MudTd>
-                            <MudTd>@_lastCompare.SmartChunks</MudTd>
-                            <MudTd>@_lastCompare.FixedChunks</MudTd>
-                        </RowTemplate>
-                        <RowTemplate>
-                            <MudTd>Śr. długość</MudTd>
-                            <MudTd>@_lastCompare.SmartAvgLen</MudTd>
-                            <MudTd>@_lastCompare.FixedAvgLen</MudTd>
-                        </RowTemplate>
-                        <RowTemplate>
-                            <MudTd>Pełne zdania (%)</MudTd>
-                            <MudTd>@_lastCompare.SmartFullSentencesPct%</MudTd>
-                            <MudTd>@_lastCompare.FixedFullSentencesPct%</MudTd>
-                        </RowTemplate>
-                    </MudTable>
-                }
-            </MudStack>
-        </MudPaper>
-    </MudItem>
-</MudGrid>
-
-<MudPaper Class="pa-4 mt-4" Elevation="4">
+<MudPaper Class="pa-4 mt-4" Elevation="1">
     <MudText Typo="Typo.h6" GutterBottom="true">
-        <MudIcon Icon="Icons.Material.Filled.List" /> Lista dokumentów
+        <MudIcon Icon="@Icons.Material.Filled.List" /> Lista dokumentów
     </MudText>
-    
+
     <MudDataGrid T="DocumentInfo"
                  Items="@_documents"
                  Filterable="true"
@@ -220,41 +119,41 @@
         <Columns>
             <TemplateColumn>
                 <HeaderTemplate>
-                    <MudCheckBox T="bool" Value="@_selectAll" ValueChanged="OnSelectAllAfter" />
+                    <MudCheckBox T="bool" aria-label="Zaznacz wszystkie dokumenty" Value="@_selectAll" ValueChanged="OnSelectAllAfter" />
                 </HeaderTemplate>
                 <CellTemplate>
-                    <MudCheckBox T="bool" Value="@context.Item.Selected" ValueChanged="@((bool v) => OnRowSelectedChanged(context.Item, v))" />
+                    <MudCheckBox T="bool" aria-label="@($"Zaznacz {context.Item.Title}")" Value="@context.Item.Selected" ValueChanged="@((bool v) => OnRowSelectedChanged(context.Item, v))" />
                 </CellTemplate>
             </TemplateColumn>
             <PropertyColumn Property="x => x.Title" Title="Tytuł" />
             <PropertyColumn Property="x => x.FileType" Title="Typ" />
             <PropertyColumn Property="x => x.FileSize" Title="Rozmiar" />
-            <PropertyColumn Property="x => x.ChunkCount" Title="Chunki" />
+            <PropertyColumn Property="x => x.ChunkCount" Title="Fragmenty" />
             <PropertyColumn Property="x => x.CreatedAt" Title="Dodano" Format="dd.MM.yyyy HH:mm" />
             <TemplateColumn>
                 <CellTemplate>
                     <MudStack Row>
                         <MudTooltip Text="Podgląd dokumentu">
-                            <MudIconButton Icon="@Icons.Material.Filled.Visibility" 
-                                          Size="Size.Small" 
+                            <MudIconButton Icon="@Icons.Material.Filled.Visibility" aria-label="@($"Otwórz {context.Item.Title}")"
+                                          Size="Size.Small"
                                           Color="Color.Primary"
                                           OnClick="() => ViewDocumentDialog(context.Item)" />
                         </MudTooltip>
-                        <MudTooltip Text="Chunki dokumentu">
-                            <MudIconButton Icon="@Icons.Material.Filled.Article"
+                        <MudTooltip Text="Fragmenty dokumentu">
+                            <MudIconButton Icon="@Icons.Material.Filled.Article" aria-label="@($"Fragmenty dokumentu {context.Item.Title}")"
                                           Size="Size.Small"
                                           Color="Color.Secondary"
                                           OnClick="() => ShowChunks(context.Item)" />
                         </MudTooltip>
                         <MudTooltip Text="Autolink w grafie">
-                            <MudIconButton Icon="@Icons.Material.Filled.Link" 
-                                          Size="Size.Small" 
+                            <MudIconButton Icon="@Icons.Material.Filled.Link" aria-label="@($"Powiązania {context.Item.Title}")"
+                                          Size="Size.Small"
                                           Color="Color.Info"
                                           OnClick="() => AutoLinkDocument(context.Item)" />
                         </MudTooltip>
                         <MudTooltip Text="Usuń dokument">
-                            <MudIconButton Icon="@Icons.Material.Filled.Delete" 
-                                          Size="Size.Small" 
+                            <MudIconButton Icon="@Icons.Material.Filled.Delete" aria-label="@($"Usuń dokument {context.Item.Title}")"
+                                          Size="Size.Small"
                                           Color="Color.Error"
                                           OnClick="() => DeleteDocument(context.Item)" />
                         </MudTooltip>
@@ -270,7 +169,7 @@
     <MudPaper Class="pa-4 mt-4" Elevation="3">
         <MudStack Row AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween">
             <MudText Typo="Typo.h6">
-                <MudIcon Icon="@Icons.Material.Filled.Article" /> Chunki dokumentu: @_docDetail.Title (@_docDetail.Chunks.Count)
+                <MudIcon Icon="@Icons.Material.Filled.Article" /> Fragmenty dokumentu: @_docDetail.Title (@_docDetail.Chunks.Count)
             </MudText>
             <MudButton Variant="Variant.Outlined" Color="Color.Default" OnClick="HideChunks">Zamknij</MudButton>
         </MudStack>
@@ -306,18 +205,18 @@
     private List<DocumentInfo> _documents = new();
     private HashSet<DocumentInfo> _selected = new();
     private bool _selectAll = false;
-    private bool _isUploading = false;
+    private int _pickerVersion;
     private bool _isProcessing = false;
     private bool _disposed = false;
     private Document? _docDetail;
     private bool _showChunkPanel = false;
     private string _chunkFilter = string.Empty;
-    
+
     // Statystyki
     private int _totalDocuments = 0;
     private int _totalChunks = 0;
     private int _totalEmbeddings = 0;
-    
+
     // Ustawienia
     private int _chunkSize = 1000;
     private int _chunkOverlap = 200;
@@ -325,7 +224,7 @@
     private bool _generateEmbeddings = true;
     private bool _autoGraphLink = true;
     private string _embeddingProviderOverride = "(domyślny)";
-    private CompareMetrics? _lastCompare;
+    private ComparisonMetrics? _lastCompare;
 
     private readonly CancellationTokenSource _cancellationTokenSource = new();
 
@@ -333,7 +232,7 @@
     {
         try
         {
-            await using (var db = await DbFactory.CreateDbContextAsync())
+            await using (var db = await DbFactory.CreateTenantDbContextAsync(Tenant, _cancellationTokenSource.Token))
             {
                 var ok = await db.Database.CanConnectAsync();
                 if (!ok)
@@ -357,125 +256,99 @@
         _cancellationTokenSource?.Dispose();
     }
 
-    private async Task OnFilesChanged(IReadOnlyList<IBrowserFile> files)
+    private void OnFilesChanged(InputFileChangeEventArgs selection)
     {
-        if (_disposed) return;
-        _isUploading = true;
-        SafeStateHasChanged();
-        try
+        if (_disposed || _isProcessing) return;
+        _uploadedFiles.Clear();
+        ResetComparison();
+        if (selection.FileCount is < 1 or > 10)
         {
-            if (files == null || files.Count == 0)
-            {
-                Snackbar.Add("Nie wybrano żadnych plików.", Severity.Info);
-                return;
-            }
-            await Task.Delay(500, _cancellationTokenSource.Token);
-            foreach (var file in files)
-            {
+            _pickerVersion++;
+            Snackbar.Add("Wybierz od jednego do dziesięciu plików.", Severity.Warning);
+            return;
+        }
+        foreach (var file in selection.GetMultipleFiles(10))
+        {
+            if (file.Size is > 0 and <= 50 * 1024 * 1024 && Processor.IsFileSupported(file.Name))
                 _uploadedFiles.Add(file);
-            }
-            Snackbar.Add($"Dodano plików: {files.Count}.", Severity.Success);
+            else
+                Snackbar.Add($"Pominięto plik {file.Name}. Sprawdź format i rozmiar.", Severity.Warning);
         }
-        catch (OperationCanceledException)
-        {
-        }
-        catch (Exception ex)
-        {
-            Snackbar.Add($"Błąd uploadu: {ex.Message}", Severity.Error);
-        }
-        finally
-        {
-            _isUploading = false;
-            SafeStateHasChanged();
-        }
+        if (_uploadedFiles.Count == 0) _pickerVersion++;
     }
+
+    private void ResetComparison() => _lastCompare = null;
 
     private void RemoveFile(IBrowserFile file)
     {
+        if (_isProcessing) return;
         _uploadedFiles.Remove(file);
+        if (_uploadedFiles.Count == 0) _pickerVersion++;
+        ResetComparison();
     }
+
+    private bool Ready()
+    {
+        if (_disposed || _isProcessing || _uploadedFiles.Count == 0) return false;
+        if (_chunkSize > 0 && _chunkOverlap >= 0 && _chunkOverlap < _chunkSize) return true;
+        Snackbar.Add("Limit musi być dodatni, a część wspólna mniejsza od limitu.", Severity.Warning);
+        return false;
+    }
+
+    private DocumentProcessingOptions Plan() => new()
+    {
+        MaxChunkSize = _chunkSize,
+        MinChunkSize = Math.Clamp(_chunkSize / 3, 1, 50),
+        ChunkOverlap = _chunkOverlap,
+        UseSmartChunking = _useSmartChunking,
+        GenerateEmbeddings = _generateEmbeddings,
+        EmbeddingProviderOverride = _embeddingProviderOverride == "(domyślny)" ? null : _embeddingProviderOverride
+    };
 
     private async Task ProcessFiles()
     {
-        if (_disposed) return;
+        if (!Ready()) return;
         _isProcessing = true;
-        SafeStateHasChanged();
+        ResetComparison();
+        var ct = _cancellationTokenSource.Token;
         try
         {
-            await using (var db = await DbFactory.CreateDbContextAsync())
+            await using var lease = Scopes.ForOrganization(Tenant.TenantId);
+            var ingestService = lease.ServiceProvider.GetRequiredService<IRAGService>();
+            int imported = 0;
+            foreach (var file in _uploadedFiles.ToArray())
             {
-                var ok = await db.Database.CanConnectAsync();
-                if (!ok)
-                {
-                    Snackbar.Add("Brak połączenia z PostgreSQL (pgvector).", Severity.Error);
-                    return;
-                }
-            }
-            await Task.Delay(2000, _cancellationTokenSource.Token);
-            
-            if (_disposed) return;
-            
-            // Realny ingestion do bazy przez RAGService
-            foreach (var file in _uploadedFiles)
-            {
-                var ingest = await RAG.IngestDocumentAsync(file, new DocumentIngestionOptions
+                ct.ThrowIfCancellationRequested();
+                var ingest = await ingestService.IngestDocumentAsync(file, new DocumentIngestionOptions
                 {
                     GenerateEmbeddings = _generateEmbeddings,
-                    ExtractInsights = false,
-                    ProcessingOptions = new DocumentProcessingOptions
-                    {
-                        MaxChunkSize = _chunkSize,
-                        ChunkOverlap = _chunkOverlap,
-                        UseSmartChunking = _useSmartChunking,
-                        GenerateEmbeddings = _generateEmbeddings,
-                        EmbeddingProviderOverride = _embeddingProviderOverride == "(domyślny)" ? null : _embeddingProviderOverride
-                    },
-                    Metadata = new Dictionary<string, object> { ["autoGraphLink"] = _autoGraphLink }
-                });
-
+                    ProcessingOptions = Plan(),
+                    Metadata = new() { ["autoGraphLink"] = _autoGraphLink }
+                }, ct);
                 if (ingest.Success)
                 {
-                    _documents.Add(new DocumentInfo
-                    {
-                        Id = ingest.DocumentId,
-                        Title = file.Name,
-                        FileType = Path.GetExtension(file.Name),
-                        FileSize = FormatFileSize(file.Size),
-                        ChunkCount = ingest.ProcessingResult?.ExtractedChunks ?? 0,
-                        CreatedAt = DateTime.Now
-                    });
+                    _uploadedFiles.Remove(file);
+                    imported++;
                 }
-                else
-                {
-                    Snackbar.Add($"Błąd ingestii '{file.Name}': {ingest.Message}", Severity.Error);
-                }
+                else Snackbar.Add($"Nie udało się dodać pliku {file.Name}.", Severity.Error);
             }
-            
-            _uploadedFiles.Clear();
-            Snackbar.Add("Przetwarzanie zakończone.", Severity.Success);
-            
+            if (_uploadedFiles.Count == 0) _pickerVersion++;
+            if (imported > 0) Snackbar.Add($"Dodano plików do biblioteki: {imported}.", Severity.Success);
+            await LoadDocuments();
             await LoadStatistics();
-            SafeStateHasChanged();
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            // Component was disposed or cancelled
+            Snackbar.Add("Nie potwierdzono importu. Sprawdź listę przed ponowieniem.", Severity.Error);
         }
-        catch (Exception ex)
-        {
-            Snackbar.Add($"Błąd przetwarzania: {ex.Message}", Severity.Error);
-        }
-        finally
-        {
-            _isProcessing = false;
-            SafeStateHasChanged();
-        }
+        finally { _isProcessing = false; }
     }
 
     private async Task LoadDocuments()
     {
         if (_disposed) return;
-        
+
         try
         {
             // Pobierz z bazy
@@ -506,21 +379,10 @@
     private async Task LoadStatistics()
     {
         if (_disposed) return;
-        
-        try
-        {
-            await Task.Delay(100, _cancellationTokenSource.Token);
-            
-            if (_disposed) return;
-            
-            _totalDocuments = _documents.Count;
-            _totalChunks = _documents.Sum(d => d.ChunkCount);
-            _totalEmbeddings = _totalChunks; // Assumujemy że każdy chunk ma embedding
-        }
-        catch (OperationCanceledException)
-        {
-            // Component was disposed or cancelled
-        }
+        var stats = await Store.GetStatisticsAsync(_cancellationTokenSource.Token);
+        _totalDocuments = stats.TotalDocuments;
+        _totalChunks = stats.TotalEmbeddings;
+        _totalEmbeddings = stats.IndexedVectors;
     }
 
     private async Task ViewDocument(DocumentInfo document)
@@ -560,7 +422,7 @@
                 [nameof(Components.DocumentPreviewDialog.ContentText)] = doc.Content
             };
             var options = new DialogOptions { CloseOnEscapeKey = true, MaxWidth = MaxWidth.ExtraLarge, FullWidth = true };
-            DialogService.Show<Components.DocumentPreviewDialog>(doc.Title, parameters, options);
+            await DialogService.ShowAsync<Components.DocumentPreviewDialog>(doc.Title, parameters, options);
         }
         catch (Exception ex)
         {
@@ -580,7 +442,7 @@
                 return;
             }
             // Dedup chunków po indeksie (prewencja duplikatów)
-            if (doc.Chunks != null && doc.Chunks.Count > 0)
+            if (doc.Chunks.Count > 0)
             {
                 doc.Chunks = doc.Chunks
                     .GroupBy(c => c.ChunkIndex)
@@ -592,7 +454,6 @@
             _chunkFilter = string.Empty;
             _showChunkPanel = true;
             SafeStateHasChanged();
-            Snackbar.Add($"Załadowano chunki: {_docDetail.Chunks.Count}", Severity.Info);
         }
         catch (Exception ex)
         {
@@ -621,23 +482,26 @@
         return t.Length > 300 ? t.Substring(0, 300) + "…" : t;
     }
 
-    private void ViewChunkDialog(TextChunk chunk)
+    private async Task ViewChunkDialog(TextChunk chunk)
     {
         var parameters = new DialogParameters
         {
             [nameof(Components.ChunkPreviewDialog.ChunkIndex)] = chunk.ChunkIndex,
+            [nameof(Components.ChunkPreviewDialog.Source)] = _docDetail?.Content,
+            [nameof(Components.ChunkPreviewDialog.Start)] = chunk.StartPosition,
+            [nameof(Components.ChunkPreviewDialog.End)] = chunk.EndPosition,
             [nameof(Components.ChunkPreviewDialog.ContentText)] = chunk.Content ?? string.Empty,
             [nameof(Components.ChunkPreviewDialog.EmbeddingModel)] = chunk.EmbeddingModel ?? string.Empty
         };
         var options = new DialogOptions { CloseOnEscapeKey = true, MaxWidth = MaxWidth.Large, FullWidth = true };
-        DialogService.Show<Components.ChunkPreviewDialog>($"Chunk {chunk.ChunkIndex}", parameters, options);
+        await DialogService.ShowAsync<Components.ChunkPreviewDialog>($"Fragment {chunk.ChunkIndex + 1}", parameters, options);
     }
 
     private async Task DeleteChunk(TextChunk chunk)
     {
         try
         {
-            bool? confirm = await DialogService.ShowMessageBox(
+            bool? confirm = await DialogService.ShowMessageBoxAsync(
                 "Potwierdź usuwanie chunka",
                 $"Usunąć chunka #{chunk.ChunkIndex} ({(chunk.Content?.Length ?? 0)} znaków)?",
                 yesText: "Usuń", cancelText: "Anuluj", options: new DialogOptions { CloseOnEscapeKey = true });
@@ -691,7 +555,7 @@
         if (_disposed) return;
         try
         {
-            bool? confirm = await DialogService.ShowMessageBox(
+            bool? confirm = await DialogService.ShowMessageBoxAsync(
                 "Potwierdź usuwanie",
                 $"Usunąć {SelectedCount} dokument(ów)? Tego nie można cofnąć.",
                 yesText: "Usuń", cancelText: "Anuluj", options: new DialogOptions { CloseOnEscapeKey = true });
@@ -774,128 +638,45 @@
         string[] sizes = { "B", "KB", "MB", "GB" };
         int order = 0;
         double size = bytes;
-        
+
         while (size >= 1024 && order < sizes.Length - 1)
         {
             order++;
             size /= 1024;
         }
-        
+
         return $"{size:0.#} {sizes[order]}";
-    }
-
-    private static int EstimateAverageChunkLength(RAGAdminPanel.Models.DocumentProcessingResult? pr)
-    {
-        try
-        {
-            var chunks = pr?.Document?.Chunks;
-            if (chunks is null || chunks.Count == 0) return 0;
-            return (int)chunks.Average(c => c.Content?.Length ?? 0);
-        }
-        catch { return 0; }
-    }
-
-    private static int EstimateFullSentencePct(RAGAdminPanel.Models.DocumentProcessingResult? pr)
-    {
-        try
-        {
-            var chunks = pr?.Document?.Chunks;
-            if (chunks is null || chunks.Count == 0) return 0;
-            int full = chunks.Count(c => !string.IsNullOrWhiteSpace(c.Content) && (
-                c.Content!.Trim().EndsWith('.') || c.Content!.Trim().EndsWith('!') || c.Content!.Trim().EndsWith('?')));
-            return (int)Math.Round(100.0 * full / chunks.Count);
-        }
-        catch { return 0; }
     }
 
     private async Task CompareChunking()
     {
-        if (_uploadedFiles.Count == 0)
-        {
-            Snackbar.Add("Dodaj przynajmniej jeden plik do porównania.", Severity.Info);
-            return;
-        }
-
+        if (!Ready()) return;
         _isProcessing = true;
-        SafeStateHasChanged();
-
+        ResetComparison();
+        var ct = _cancellationTokenSource.Token;
         try
         {
-            // Bierzemy pierwszy plik do porównania
-            var file = _uploadedFiles[0];
-
-            // 1) Inteligentne chunkowanie
-            var smart = await RAG.IngestDocumentAsync(file, new DocumentIngestionOptions
+            var text = await Processor.ExtractTextAsync(_uploadedFiles[0], ct);
+            if (string.IsNullOrWhiteSpace(text))
             {
-                GenerateEmbeddings = _generateEmbeddings,
-                ExtractInsights = false,
-                ProcessingOptions = new DocumentProcessingOptions
-                {
-                    MaxChunkSize = _chunkSize,
-                    ChunkOverlap = _chunkOverlap,
-                    UseSmartChunking = true,
-                    GenerateEmbeddings = _generateEmbeddings,
-                    EmbeddingProviderOverride = _embeddingProviderOverride == "(domyślny)" ? null : _embeddingProviderOverride
-                }
-            });
-
-            // 2) Stały rozmiar (bez smart)
-            var fixedSize = await RAG.IngestDocumentAsync(file, new DocumentIngestionOptions
-            {
-                GenerateEmbeddings = _generateEmbeddings,
-                ExtractInsights = false,
-                ProcessingOptions = new DocumentProcessingOptions
-                {
-                    MaxChunkSize = _chunkSize,
-                    ChunkOverlap = _chunkOverlap,
-                    UseSmartChunking = false,
-                    GenerateEmbeddings = _generateEmbeddings,
-                    EmbeddingProviderOverride = _embeddingProviderOverride == "(domyślny)" ? null : _embeddingProviderOverride
-                }
-            });
-
-            if (smart.Success)
-            {
-                Snackbar.Add($"Smart: {smart.ProcessingResult?.ExtractedChunks ?? 0} chunków, embeddings: {smart.EmbeddingsGenerated}", Severity.Success);
+                Snackbar.Add("Plik nie zawiera tekstu do porównania.", Severity.Warning);
+                return;
             }
-            else
-            {
-                Snackbar.Add($"Smart FAIL: {smart.Message}", Severity.Error);
-            }
-
-            if (fixedSize.Success)
-            {
-                Snackbar.Add($"Fixed: {fixedSize.ProcessingResult?.ExtractedChunks ?? 0} chunków, embeddings: {fixedSize.EmbeddingsGenerated}", Severity.Info);
-            }
-            else
-            {
-                Snackbar.Add($"Fixed FAIL: {fixedSize.Message}", Severity.Error);
-            }
-
-            // policz proste metryki
-            _lastCompare = new CompareMetrics
-            {
-                SmartChunks = smart.ProcessingResult?.ExtractedChunks ?? 0,
-                FixedChunks = fixedSize.ProcessingResult?.ExtractedChunks ?? 0,
-                SmartAvgLen = EstimateAverageChunkLength(smart.ProcessingResult),
-                FixedAvgLen = EstimateAverageChunkLength(fixedSize.ProcessingResult),
-                SmartFullSentencesPct = EstimateFullSentencePct(smart.ProcessingResult),
-                FixedFullSentencesPct = EstimateFullSentencePct(fixedSize.ProcessingResult)
-            };
-
-            await LoadDocuments();
-            await LoadStatistics();
+            var options = Plan();
+            var measured = await Task.Run(() => DocumentComparison.Measure(text, options, ct), ct);
+            if (measured is SplitRefusal refusal)
+                Snackbar.Add(refusal.Message, Severity.Warning);
+            else if (measured is ComparisonMetrics result)
+                _lastCompare = result;
         }
-        catch (Exception ex)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            Snackbar.Add($"Błąd porównania: {ex.Message}", Severity.Error);
+            Snackbar.Add("Nie udało się odczytać tekstu do porównania.", Severity.Error);
         }
-        finally
-        {
-            _isProcessing = false;
-            SafeStateHasChanged();
-        }
+        finally { _isProcessing = false; }
     }
+
     public class DocumentInfo
     {
         public Guid Id { get; set; }
@@ -907,13 +688,4 @@
         public bool Selected { get; set; }
     }
 
-    private sealed class CompareMetrics
-    {
-        public int SmartChunks { get; set; }
-        public int FixedChunks { get; set; }
-        public int SmartAvgLen { get; set; }
-        public int FixedAvgLen { get; set; }
-        public int SmartFullSentencesPct { get; set; }
-        public int FixedFullSentencesPct { get; set; }
-    }
 }
