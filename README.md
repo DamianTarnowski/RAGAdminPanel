@@ -6,7 +6,9 @@ Trace a search result back to its exact place in a document. The application sto
 
 ## Try the splitter without a server account
 
-The browser tool runs the same C# code as the importer. Use the .NET 11 SDK and a checkout of `codex/portfolio`. The setup guide below includes the clone command. From the repository root, run the following command.
+**[Explore the river notes](https://app.aidamian.uk/portfolio/#en/passages)**. Change the overlap and read the range of the second passage. The example uses ten recorded splits per language.
+
+To split your own text, run the local tool. It uses the same C# code as the importer. With the .NET 11 SDK installed, start in the repository root.
 
 `dotnet run --project tools/FragmentLab --launch-profile demo`
 

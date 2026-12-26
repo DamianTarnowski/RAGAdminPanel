@@ -6,9 +6,9 @@
 
 An easy place to start is a passage boundary. Open the sample, select a passage and check that the source highlights the exact same characters. A combining accent, emoji or Windows line ending makes a useful test case.
 
-Use Git and the .NET 11 SDK. To reproduce the examples in this branch, start with the following checkout or download a ZIP of this revision. Run the remaining commands from the repository root.
+Use Git and the .NET 11 SDK. Start with a clean checkout or download a ZIP of the default branch. Run the remaining commands from the repository root.
 
-`git clone --branch codex/portfolio https://github.com/DamianTarnowski/RAGAdminPanel.git`
+`git clone https://github.com/DamianTarnowski/RAGAdminPanel.git`
 
 `cd RAGAdminPanel`
 
@@ -46,7 +46,7 @@ Keep real provider checks separate. They require explicit configuration and may 
 ## Prepare a contribution
 
 1. Open an issue describing the behavior or feature. Include a small, reproducible example, expected and actual output, the commit, OS and SDK version. For a feature request, explain the use case and alternatives. Omit private documents, credentials, database strings and model transcripts containing personal data.
-2. Fork the repository and create a focused branch. Use `feature/`, `bugfix/` or `hotfix/` as appropriate. Start general changes from the upstream default branch, `master`, and target `master`. For a fix that depends on this preview, start from the upstream `codex/portfolio` revision and select that same upstream branch as the pull request base. If the preview is missing from your fork, use the checkout above to create a topic branch and push that topic branch to your fork. Check the file list before submitting.
+2. Fork the repository and create a focused branch from the latest `master`. Use `feature/`, `bugfix/` or `hotfix/` as appropriate. Target upstream `master` and check the file list before submitting.
 3. Follow the surrounding C# conventions. Use PascalCase for types and public members, camelCase for parameters and locals, and `_camelCase` for private fields. Keep asynchronous paths cancellable. Explain non-obvious decisions in comments.
 4. Add a regression test that demonstrates the change. The project requires at least 80% coverage for new code and 95% for critical paths. Cover public service methods, boundary cases, errors and affected API and database operations. Include measured coverage when available and distinguish it from the test count.
 5. Update the English and Polish introductions if a feature, dependency, option or setup step changes. Document public APIs with XML comments and examples. Include request and response fields, errors and realistic sample data for endpoint changes. Update the relevant [current guide (PL)](docs/README.md) for architectural changes.

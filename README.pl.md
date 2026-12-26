@@ -6,7 +6,9 @@ Znajdź w dokumencie dokładne miejsce, z którego pochodzi wynik wyszukiwania. 
 
 ## Wypróbuj podział tekstu bez konta
 
-Narzędzie w przeglądarce używa tego samego kodu C# co importer. Zainstaluj SDK .NET 11 i pobierz gałąź `codex/portfolio`. W katalogu głównym projektu uruchom polecenie.
+**[Porównaj fragmenty notatek znad rzeki](https://app.aidamian.uk/portfolio/#pl/passages)**. Zmień limit części wspólnej i odczytaj zakres drugiego fragmentu. Pokaz korzysta z dziesięciu zapisanych podziałów w każdym języku.
+
+Żeby podzielić własny tekst, uruchom lokalne narzędzie z tym samym kodem C# co importer. Zainstaluj SDK .NET 11 i w katalogu głównym projektu wykonaj polecenie.
 
 `dotnet run --project tools/FragmentLab --launch-profile demo`
 
