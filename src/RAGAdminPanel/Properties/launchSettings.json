@@ -1,5 +1,20 @@
 {
   "profiles": {
+    "demo": {
+      "commandName": "Project",
+      "dotnetRunMessages": true,
+      "launchBrowser": false,
+      "applicationUrl": "http://localhost:51843",
+      "environmentVariables": {
+        "ASPNETCORE_ENVIRONMENT": "Development",
+        "DOTNET_ENVIRONMENT": "Development",
+        "RAG__EmbeddingProvider": "Local",
+        "RAG__RerankingProvider": "Semantic",
+        "RAG__GraphDatabase__Provider": "None",
+        "RAG__Diagnostics__EnableVerboseLogging": "false",
+        "RAG__Diagnostics__LogApiCalls": "false"
+      }
+    },
     "RAGAdminPanel": {
       "commandName": "Project",
       "launchBrowser": true,

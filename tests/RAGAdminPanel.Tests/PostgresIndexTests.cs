@@ -20,6 +20,7 @@ internal static class IndexEnvironment
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSignalR();
+        services.AddSingleton<PanelEvents>();
         services.AddSingleton<IOptions<RAGConfiguration>>(Options.Create(new RAGConfiguration { EmbeddingProvider = "Local" }));
         services.AddSingleton<ITenantProvider>(new TenantProvider { TenantId = Guid.NewGuid() });
         services.AddPooledDbContextFactory<RAGDbContext>(options =>
@@ -55,13 +56,33 @@ public sealed class PostgresIndexTests : IAsyncLifetime
     private sealed class LostCommitReply : Microsoft.EntityFrameworkCore.Diagnostics.DbTransactionInterceptor
     {
         public bool Armed { get; set; }
-        public override Task TransactionCommittedAsync(System.Data.Common.DbTransaction transaction,
+        public Func<Task>? AfterWrite { get; set; }
+        public Func<Task>? AfterRollback { get; set; }
+
+        public override async ValueTask<Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult> TransactionCommittingAsync(
+            System.Data.Common.DbTransaction transaction,
+            Microsoft.EntityFrameworkCore.Diagnostics.TransactionEventData eventData,
+            Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult result,
+            CancellationToken cancellationToken = default)
+        {
+            if (AfterRollback is not { } competing) return result;
+            AfterRollback = null;
+            await transaction.RollbackAsync(cancellationToken);
+            await competing();
+            throw new TimeoutException("Aborted before commit");
+        }
+
+        public override async Task TransactionCommittedAsync(System.Data.Common.DbTransaction transaction,
             Microsoft.EntityFrameworkCore.Diagnostics.TransactionEndEventData eventData, CancellationToken cancellationToken = default)
         {
-            if (!Armed) return Task.CompletedTask;
+            if (!Armed) return;
             Armed = false;
-            // PostgreSQL has really committed the transaction at this point.
-            throw new TimeoutException("Lost commit acknowledgement.");
+            if (AfterWrite is { } competing)
+            {
+                AfterWrite = null;
+                await competing();
+            }
+            throw new TimeoutException("Simulated acknowledgement loss after a real commit");
         }
     }
 
@@ -96,6 +117,7 @@ public sealed class PostgresIndexTests : IAsyncLifetime
         {
             await using var db = await Factory.CreateTenantDbContextAsync(Tenant);
             await db.EvaluationRuns.Where(run => run.TenantId == Tenant.TenantId).ExecuteDeleteAsync();
+            await db.UiSettings.Where(row => row.TenantId == Tenant.TenantId && row.Profile == Profile).ExecuteDeleteAsync();
             if (_documents.Count == 0 && _bots.Count == 0) return;
             await db.BotDocuments.Where(x => x.TenantId == Tenant.TenantId && _bots.Contains(x.BotId)).ExecuteDeleteAsync();
             await db.Bots.Where(x => x.TenantId == Tenant.TenantId && _bots.Contains(x.Id)).ExecuteDeleteAsync();
@@ -127,6 +149,157 @@ public sealed class PostgresIndexTests : IAsyncLifetime
         MaxChunkSize = limit, MinChunkSize = 10, ChunkOverlap = 9,
         UseSmartChunking = true, GenerateEmbeddings = true, EmbeddingProviderOverride = "Local"
     };
+
+    [PostgresFact]
+    [Trait("Category", "PostgreSQL")]
+    public async Task GraphProjectionReturnsExactRangesForTheSelectedOrganizationWithoutVectors()
+    {
+        const string text = "Stacja terenowa przy rzece. Rano było pochmurno i mgliście. " +
+            "Wiatr zmienił kierunek na północny. Wieczorem padał śnieg.";
+        var original = await SourceAsync("Dziennik", text);
+        Assert.True(original.Chunks.Count > 1);
+        await Store.StoreBatchDocumentsAsync([original]);
+
+        var tenant = Tenant.TenantId;
+        try
+        {
+            Tenant.TenantId = Guid.NewGuid();
+            Assert.Empty(await Store.GetDocumentsForGraphAsync(10));
+        }
+        finally
+        {
+            Tenant.TenantId = tenant;
+        }
+
+        Assert.Empty(await Store.GetDocumentsForGraphAsync(0));
+        var projected = Assert.Single(await Store.GetDocumentsForGraphAsync(1));
+        Assert.Equal(original.Id, projected.Id);
+        Assert.Equal(original.Chunks.Count, projected.Chunks.Count);
+        foreach (var chunk in projected.Chunks)
+        {
+            var source = original.Chunks[chunk.ChunkIndex];
+            Assert.Equal(original.Id, chunk.DocumentId);
+            Assert.Equal(source.Id, chunk.Id);
+            Assert.Equal(source.Content, chunk.Content);
+            Assert.Equal(chunk.Content, projected.Content[chunk.StartPosition..chunk.EndPosition]);
+            Assert.Null(chunk.Embedding);
+        }
+    }
+
+    private const string Profile = "panel-test";
+
+    [PostgresFact]
+    [Trait("Category", "PostgreSQL")]
+    public async Task LostAcknowledgementCannotReplayAnOldValueOverANewerCommit()
+    {
+        var settings = Services.GetRequiredService<ISettingsService>();
+        await settings.SetSettingAsync("Layout", "initial", Profile);
+        _lostReply.Armed = true;
+        _lostReply.AfterWrite = () => settings.SetSettingAsync("Layout", "latest", Profile);
+
+        await settings.SetSettingAsync("Layout", "intermediate", Profile);
+        Assert.Null(_lostReply.AfterWrite);
+        Assert.Equal("latest", await settings.GetSettingAsync("Layout", Profile));
+    }
+
+    [PostgresFact]
+    [Trait("Category", "PostgreSQL")]
+    public async Task ACompetingUpdateWithTheSameTimestampCannotProveARolledBackSave()
+    {
+        var settings = Services.GetRequiredService<ISettingsService>();
+        await settings.SetSettingAsync("Layout", "initial", Profile);
+        await using (var seed = await Factory.CreateTenantDbContextAsync(Tenant))
+        {
+            var profile = await seed.UiSettings.SingleAsync(row => row.Profile == Profile);
+            profile.UpdatedAt = DateTime.UtcNow.AddMinutes(2);
+            await seed.SaveChangesAsync();
+        }
+
+        var expected = ProfileRevision.From(await settings.GetUiSettingsAsync(Profile));
+        _lostReply.AfterRollback = () => settings.SetSettingAsync("Layout", "competing", Profile);
+        var result = await settings.SaveProfileAsync(Tenant.TenantId, Profile, expected,
+            new { Layout = "rolled back" }, new Dictionary<string, object>());
+
+        Assert.Null(_lostReply.AfterRollback);
+        Assert.True(result is ProfileChanged);
+        Assert.Equal("competing", await settings.GetSettingAsync("Layout", Profile));
+    }
+
+
+    [PostgresFact]
+    [Trait("Category", "PostgreSQL")]
+    public async Task SimultaneousFirstSavesCreateOneRowAndOneNotification()
+    {
+        var settings = Services.GetRequiredService<ISettingsService>();
+        var events = Services.GetRequiredService<PanelEvents>();
+        var tenant = Tenant.TenantId;
+        int local = 0, elsewhere = 0;
+        using var listener = events.Listen(tenant, _ => { Interlocked.Increment(ref local); return Task.CompletedTask; });
+        using var other = events.Listen(Guid.NewGuid(), _ => { Interlocked.Increment(ref elsewhere); return Task.CompletedTask; });
+
+        var replies = await Task.WhenAll(
+            settings.SaveProfileAsync(tenant, Profile, null, new { SemanticWeight = 0.3 }, new Dictionary<string, object>()),
+            settings.SaveProfileAsync(tenant, Profile, null, new { SemanticWeight = 0.7 }, new Dictionary<string, object>()));
+
+        Assert.Single(replies, reply => reply is ProfileStored);
+        Assert.Single(replies, reply => reply is ProfileChanged);
+        Assert.Equal(1, local);
+        Assert.Equal(0, elsewhere);
+        await using var verify = await Factory.CreateTenantDbContextAsync(Tenant);
+        Assert.Single(await verify.UiSettings.Where(row => row.Profile == Profile).ToArrayAsync());
+    }
+
+    [PostgresFact]
+    [Trait("Category", "PostgreSQL")]
+    public async Task ExistingPreferencesSurviveStaleFormsOtherOrganizationsAndSingleFieldChanges()
+    {
+        var settings = Services.GetRequiredService<ISettingsService>();
+        await settings.SaveUiSettingsAsync(Profile, new { Extra = new { Level = 9 }, SemanticWeight = 0.7 });
+        var original = ProfileRevision.From(await settings.GetUiSettingsAsync(Profile));
+        Assert.NotNull(original);
+
+        var fields = new Dictionary<string, object>();
+        var wrong = await settings.SaveProfileAsync(Guid.NewGuid(), Profile, original, new { SemanticWeight = 0.2 }, fields);
+        Assert.True(wrong is OrganizationChanged);
+        var saved = await settings.SaveProfileAsync(Tenant.TenantId, Profile, original, new { SemanticWeight = 0.6 }, fields);
+        Assert.True(saved is ProfileStored);
+        var stale = await settings.SaveProfileAsync(Tenant.TenantId, Profile, original, new { SemanticWeight = 0.3 }, fields);
+        Assert.True(stale is ProfileChanged);
+        await settings.SetSettingAsync("Layout", "compact", Profile);
+
+        var latest = await settings.GetUiSettingsAsync(Profile);
+        Assert.NotNull(latest);
+        Assert.NotEqual(original, ProfileRevision.From(latest));
+        using var json = System.Text.Json.JsonDocument.Parse(latest.Data);
+        Assert.Equal(9, json.RootElement.GetProperty("Extra").GetProperty("Level").GetInt32());
+        Assert.Equal(0.6, json.RootElement.GetProperty("SemanticWeight").GetDouble());
+        Assert.Equal("compact", json.RootElement.GetProperty("Layout").GetString());
+    }
+
+    [PostgresFact]
+    [Trait("Category", "PostgreSQL")]
+    public async Task ACommitWithALostAcknowledgementIsRecognizedOnRetry()
+    {
+        var settings = Services.GetRequiredService<ISettingsService>();
+        var events = Services.GetRequiredService<PanelEvents>();
+        var notified = 0;
+        using var listener = events.Listen(Tenant.TenantId, _ =>
+        {
+            Interlocked.Increment(ref notified);
+            return Task.CompletedTask;
+        });
+        _lostReply.Armed = true;
+        var saved = await settings.SaveProfileAsync(Tenant.TenantId, Profile, null, new { RrfK = 51 },
+            new Dictionary<string, object>());
+        Assert.False(_lostReply.Armed);
+        Assert.Equal(1, notified);
+        Assert.True(saved is ProfileStored);
+
+        var actual = ProfileRevision.From(await settings.GetUiSettingsAsync(Profile));
+        Assert.True(saved is ProfileStored accepted && accepted.Revision == actual);
+        await using var verify = await Factory.CreateTenantDbContextAsync(Tenant);
+        Assert.Single(await verify.UiSettings.Where(row => row.Profile == Profile).ToArrayAsync());
+    }
 
     [PostgresFact]
     [Trait("Category", "PostgreSQL")]

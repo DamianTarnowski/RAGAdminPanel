@@ -244,16 +244,6 @@ public class RAGDbContext : DbContext
         modelBuilder.Entity<EvaluationRunEntity>().HasQueryFilter(e => e.TenantId == TenantId);
     }
 
-    protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
-    {
-        if (!optionsBuilder.IsConfigured)
-        {
-            // Fallback configuration - should be configured in Program.cs
-            optionsBuilder.UseNpgsql("Host=localhost;Database=ragdb;Username=postgres;Password=postgres",
-                x => x.UseVector());
-        }
-    }
-
     /// <summary>
     /// Wykonuje raw SQL query dla pgvector similarity search
     /// </summary>

@@ -11,34 +11,70 @@
 @inject IVectorStoreService VectorStore
 @inject IRAGService RAG
 @inject ISnackbar Snackbar
-@inject IJSRuntime JS
 @inject ISettingsService SettingsService
-@inject NavigationManager Nav
-@inject IOptions<RAGConfiguration> RagConfig
 @inject RAGAdminPanel.Services.IConfigurationManager ConfigManager
 
-<PageTitle>Ustawienia - RAG Admin Panel</PageTitle>
+<PageTitle>Ustawienia · RAG Admin Panel</PageTitle>
 
-<MudContainer MaxWidth="MaxWidth.Large" Class="mt-4">
-    <MudText Typo="Typo.h3" GutterBottom="true">⚙️ Zaawansowane ustawienia RAG</MudText>
-    
-    <MudTabs Elevation="4" Rounded="true" TabPanelsClass="pa-6">
-        <MudTabPanel Text="🧠 Embeddingi" Icon="@Icons.Material.Filled.Memory">
+<div class="ra-heading">
+    <div>
+        <p class="ra-kicker">Administracja</p>
+        <h1>Ustawienia RAG</h1>
+        <p>Wybierz modele, ustaw kolejność wyników i sprawdź konfigurację baz danych.</p>
+    </div>
+    <a class="ra-btn" href="/evaluation">Ocena wyszukiwania</a>
+</div>
+
+@if (_loading)
+{
+    <p role="status">Wczytywanie ustawień organizacji…</p>
+}
+else if (_readFailed || _profileTenant != Tenant.TenantId)
+{
+    <section class="ra-card" aria-labelledby="prefs-reload">
+        <h2 id="prefs-reload">@(_readFailed ? "Nie udało się pobrać ustawień" : "Wybrano inną organizację")</h2>
+        <p>Wczytaj profil wybranej organizacji, zanim wprowadzisz zmiany.</p>
+        <button type="button" class="ra-btn" @onclick="LoadProfileAsync">Wczytaj ponownie</button>
+    </section>
+}
+else
+{
+<div class="ra-settings">
+    @if (_changed)
+    {
+        <div class="ra-card mb-4" role="alert">
+            <h2>Profil zapisano w innej sesji</h2>
+            <p>Twoje zmiany pozostały w formularzu. Wczytanie nowszej wersji zastąpi je ustawieniami z serwera.</p>
+            <button type="button" class="ra-btn" @onclick="LoadProfileAsync">Wczytaj nowszą wersję</button>
+        </div>
+    }
+    <nav aria-label="Sekcje ustawień" class="ra-settings-nav">
+        @foreach (var section in Sections)
+        {
+            <a href="@($"/settings?sekcja={section.Id}")" aria-current="@(ActiveSection == section.Id ? "page" : null)">
+                @section.Name
+            </a>
+        }
+    </nav>
+
+    <section aria-label="@Sections.First(item => item.Id == ActiveSection).Name" class="ra-settings-pane">
+        @if (ActiveSection == "wektory")
+        {
             <MudGrid>
                 <MudItem xs="12" md="6">
                     <MudCard>
                         <MudCardHeader>
                             <CardHeaderContent>
-                                <MudText Typo="Typo.h6">Provider embeddingów</MudText>
+                                <MudText Typo="Typo.h6">Model wektorowy</MudText>
                             </CardHeaderContent>
                         </MudCardHeader>
                         <MudCardContent>
-                                <MudSelect @bind-Value="@_embeddingProvider" Label="Provider" Variant="Variant.Outlined">
-                                <MudSelectItem Value="@("Local")">🏠 Local (SmartComponents)</MudSelectItem>
-                                <MudSelectItem Value="@("OpenAI")">🤖 OpenAI</MudSelectItem>
-                                <MudSelectItem Value="@("AzureOpenAI")">☁️ Azure OpenAI</MudSelectItem>
-                                <MudSelectItem Value="@("GoogleGemini")">🔍 Google Gemini</MudSelectItem>
-                                    <MudSelectItem Value="@("Ollama")">🧩 Ollama (lokalne)</MudSelectItem>
+                                <MudSelect @bind-Value="@_embeddingProvider" Label="Dostawca" Variant="Variant.Outlined">
+                                <MudSelectItem Value="@("Local")">Lokalnie (ONNX)</MudSelectItem>
+                                <MudSelectItem Value="@("OpenAI")">OpenAI</MudSelectItem>
+                                <MudSelectItem Value="@("AzureOpenAI")">Azure OpenAI</MudSelectItem>
+                                <MudSelectItem Value="@("GoogleGemini")">Google Gemini</MudSelectItem>
+                                    <MudSelectItem Value="@("Ollama")">Ollama (lokalne)</MudSelectItem>
                             </MudSelect>
                             
                             @if (_embeddingProvider == "OpenAI")
@@ -47,9 +83,9 @@
                                              InputType="InputType.Password" Variant="Variant.Outlined" Class="mt-3"/>
                                 <MudTextField @bind-Value="@_openAIBaseUrl" Label="OpenAI Base URL" Variant="Variant.Outlined" Class="mt-3" Placeholder="https://api.openai.com/v1" />
                                 <MudSelect @bind-Value="@_openAIEmbeddingModel" Label="Model" Variant="Variant.Outlined" Class="mt-3">
-                                    <MudSelectItem Value="@("text-embedding-3-small")">text-embedding-3-small (1536 dim, $0.02/1M)</MudSelectItem>
-                                    <MudSelectItem Value="@("text-embedding-3-large")">text-embedding-3-large (efektywnie 1536 dim, $0.13/1M)</MudSelectItem>
-                                    <MudSelectItem Value="@("text-embedding-ada-002")">text-embedding-ada-002 (1536 dim, $0.10/1M)</MudSelectItem>
+                                    <MudSelectItem Value="@("text-embedding-3-small")">text-embedding-3-small</MudSelectItem>
+                                    <MudSelectItem Value="@("text-embedding-3-large")">text-embedding-3-large</MudSelectItem>
+                                    <MudSelectItem Value="@("text-embedding-ada-002")">text-embedding-ada-002</MudSelectItem>
                                 </MudSelect>
                             }
                             
@@ -58,7 +94,7 @@
                                 <MudTextField @bind-Value="@_geminiApiKey" Label="Gemini API Key" 
                                              InputType="InputType.Password" Variant="Variant.Outlined" Class="mt-3"/>
                                 <MudSelect @bind-Value="@_geminiEmbeddingModel" Label="Model" Variant="Variant.Outlined" Class="mt-3">
-                                    <MudSelectItem Value="@("gemini-embedding-001")">gemini-embedding-001 (768 dim, $0.15/1M)</MudSelectItem>
+                                    <MudSelectItem Value="@("gemini-embedding-001")">gemini-embedding-001</MudSelectItem>
                                 </MudSelect>
                             }
                             
@@ -91,62 +127,52 @@
                             </CardHeaderContent>
                         </MudCardHeader>
                         <MudCardContent>
-                            @if (_embeddingProvider == "OpenAI" && !string.IsNullOrEmpty(_openAIEmbeddingModel))
+                            @if (_embeddingProvider == "Local")
                             {
-                                var modelInfo = GetOpenAIModelInfo(_openAIEmbeddingModel);
-                                <MudChip T="string" Color="Color.Primary" Size="Size.Small">@modelInfo.Dimensions wymiarów</MudChip>
-                                <MudChip T="string" Color="Color.Secondary" Size="Size.Small">$@modelInfo.Cost/1M tokenów</MudChip>
-                                <MudChip T="string" Color="Color.Info" Size="Size.Small">@modelInfo.MaxTokens max tokenów</MudChip>
-                                <MudText Typo="Typo.body2" Class="mt-2">
-                                    @modelInfo.Description
+                                <MudText Typo="Typo.body2">
+                                    Panel oblicza wektory lokalnie z użyciem modelu ONNX. Serwer potrzebuje plików
+                                    modelu i słownika. W tym trybie do indeksowania nie potrzebujesz klucza API.
                                 </MudText>
                             }
-                            else if (_embeddingProvider == "GoogleGemini")
+                            else
                             {
-                                <MudChip T="string" Color="Color.Primary" Size="Size.Small">768-3072 wymiarów</MudChip>
-                                <MudChip T="string" Color="Color.Secondary" Size="Size.Small">$0.15/1M tokenów</MudChip>
-                                <MudChip T="string" Color="Color.Info" Size="Size.Small">2048 max tokenów</MudChip>
-                                <MudText Typo="Typo.body2" Class="mt-2">
-                                    Najnowszy model embeddingów Google z dynamiczną wielkością wektorów i wsparciem dla 100+ języków.
+                                <MudText Typo="Typo.body2">
+                                    Upewnij się, że wybrany model jest dostępny na Twoim koncie i obsługuje
+                                    format indeksu. Dostawca może naliczyć opłatę za przetworzenie tekstu.
                                 </MudText>
                             }
-                            else if (_embeddingProvider == "Local")
-                            {
-                                <MudChip T="string" Color="Color.Success" Size="Size.Small">384 wymiary</MudChip>
-                                <MudChip T="string" Color="Color.Success" Size="Size.Small">Darmowy</MudChip>
-                                <MudChip T="string" Color="Color.Info" Size="Size.Small">512 max tokenów</MudChip>
-                                <MudText Typo="Typo.body2" Class="mt-2">
-                                    Lokalny model embeddingów (all-MiniLM-L6-v2) - działa offline, bez kosztów API.
-                                </MudText>
-                            }
+                            <MudText Typo="Typo.body2" Class="mt-3">
+                                Po zmianie modelu ponownie oblicz wektory dokumentów, aby porównywać
+                                pytania i fragmenty w tej samej przestrzeni.
+                            </MudText>
                         </MudCardContent>
                     </MudCard>
                 </MudItem>
             </MudGrid>
-        </MudTabPanel>
-
-        <MudTabPanel Text="💬 Chat LLM" Icon="@Icons.Material.Filled.Chat">
+        }
+        else if (ActiveSection == "czat")
+        {
             <MudGrid>
                 <MudItem xs="12" md="6">
                     <MudCard>
                         <MudCardHeader>
                             <CardHeaderContent>
-                                <MudText Typo="Typo.h6">Provider czatu</MudText>
+                                <MudText Typo="Typo.h6">Model czatu</MudText>
                             </CardHeaderContent>
                         </MudCardHeader>
                         <MudCardContent>
                             <MudAlert Severity="Severity.Info" Variant="Variant.Text" Dense="true">
                                 Uwaga: ustawienia czatu i klucze API są zapisywane w bazie PostgreSQL (jsonb). Rozważ szyfrowanie sekretów i ograniczenia dostępu.
                             </MudAlert>
-                                <MudSelect @bind-Value="_chatProvider" Label="Provider" Variant="Variant.Outlined">
-                                <MudSelectItem Value="@("OpenAI")">🤖 OpenAI</MudSelectItem>
-                                <MudSelectItem Value="@("AzureOpenAI")">☁️ Azure OpenAI</MudSelectItem>
-                                <MudSelectItem Value="@("GoogleGemini")">🔍 Google Gemini</MudSelectItem>
-                                <MudSelectItem Value="@("Anthropic")">🧠 Anthropic Claude</MudSelectItem>
-                                <MudSelectItem Value="@("xAI")">🚀 xAI Grok</MudSelectItem>
-                                <MudSelectItem Value="@("Cohere")">🧩 Cohere Command</MudSelectItem>
-                                    <MudSelectItem Value="@("OpenRouter")">🧭 OpenRouter</MudSelectItem>
-                                    <MudSelectItem Value="@("CustomOpenAI")">🔧 Custom OpenAI-compatible</MudSelectItem>
+                                <MudSelect @bind-Value="_chatProvider" Label="Dostawca" Variant="Variant.Outlined">
+                                <MudSelectItem Value="@("OpenAI")">OpenAI</MudSelectItem>
+                                <MudSelectItem Value="@("AzureOpenAI")">Azure OpenAI</MudSelectItem>
+                                <MudSelectItem Value="@("GoogleGemini")">Google Gemini</MudSelectItem>
+                                <MudSelectItem Value="@("Anthropic")">Anthropic Claude</MudSelectItem>
+                                <MudSelectItem Value="@("xAI")">xAI Grok</MudSelectItem>
+                                <MudSelectItem Value="@("Cohere")">Cohere Command</MudSelectItem>
+                                    <MudSelectItem Value="@("OpenRouter")">OpenRouter</MudSelectItem>
+                                    <MudSelectItem Value="@("CustomOpenAI")">Zgodny z OpenAI</MudSelectItem>
                             </MudSelect>
 
                             @if (_chatProvider == "OpenAI")
@@ -216,22 +242,21 @@
                             }
                         </MudCardContent>
                         <MudCardActions>
-                            <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="SaveToLocalStorage">Zapisz w bazie</MudButton>
-                            <MudButton Variant="Variant.Text" Color="Color.Error" OnClick="ClearLocalStorage">Zresetuj ustawienia</MudButton>
+                            <MudButton Variant="Variant.Text" Color="Color.Error" Disabled="@(!CanSave)" OnClick="ResetProfileAsync">Przywróć ustawienia początkowe</MudButton>
                         </MudCardActions>
                     </MudCard>
                 </MudItem>
             </MudGrid>
-        </MudTabPanel>
-        
-        <MudTabPanel Text="🔄 Reranking" Icon="@Icons.Material.Filled.FilterList">
+        }
+        else if (ActiveSection == "ranking")
+        {
             <MudGrid>
                 <MudItem xs="12" md="6">
                     <MudCard>
                         <MudCardHeader>
                             <CardHeaderContent>
                                 <MudStack Row AlignItems="AlignItems.Center" Spacing="1">
-                                    <MudText Typo="Typo.h6">Provider rerankingu</MudText>
+                                    <MudText Typo="Typo.h6">Kolejność wyników</MudText>
                                     <MudTooltip Text="Wybierz mechanizm sortowania wyników po wyszukiwaniu. Semantic: najszybszy, tani. LLM: najwyższa jakość i uzasadnienia, droższy. Cohere: dedykowany cross-encoder." Placement="Placement.Right">
                                         <MudIcon Color="Color.Info" Icon="@Icons.Material.Filled.HelpOutline" Style="cursor:pointer"/>
                                     </MudTooltip>
@@ -239,19 +264,19 @@
                             </CardHeaderContent>
                         </MudCardHeader>
                         <MudCardContent>
-                            <MudSelect @bind-Value="@_rerankingProvider" Label="Provider" Variant="Variant.Outlined">
-                                <MudSelectItem Value="@("Semantic")">📊 Semantic (standardowy)</MudSelectItem>
-                                <MudSelectItem Value="@("LLM")">🤖 LLM-based</MudSelectItem>
-                                <MudSelectItem Value="@("Cohere")">🎯 Cohere Rerank</MudSelectItem>
+                            <MudSelect @bind-Value="@_rerankingProvider" Label="Dostawca" Variant="Variant.Outlined">
+                                <MudSelectItem Value="@("Semantic")">Podobieństwo semantyczne</MudSelectItem>
+                                <MudSelectItem Value="@("LLM")">Model językowy</MudSelectItem>
+                                <MudSelectItem Value="@("Cohere")">Cohere Rerank</MudSelectItem>
                             </MudSelect>
                             
                             @if (_rerankingProvider == "LLM")
                             {
                                 <MudText Typo="Typo.subtitle2" Class="mt-4 mb-2">Wybierz model LLM:</MudText>
                                 <MudSelect @bind-Value="@_llmRerankProvider" Label="LLM Provider" Variant="Variant.Outlined" Class="mt-3">
-                                    <MudSelectItem Value="@("OpenAI")">🤖 OpenAI GPT</MudSelectItem>
-                                    <MudSelectItem Value="@("Anthropic")">🧠 Anthropic Claude</MudSelectItem>
-                                    <MudSelectItem Value="@("xAI")">🚀 xAI Grok</MudSelectItem>
+                                    <MudSelectItem Value="@("OpenAI")">OpenAI GPT</MudSelectItem>
+                                    <MudSelectItem Value="@("Anthropic")">Anthropic Claude</MudSelectItem>
+                                    <MudSelectItem Value="@("xAI")">xAI Grok</MudSelectItem>
                                 </MudSelect>
                                 
                                 @if (_llmRerankProvider == "Anthropic")
@@ -259,9 +284,9 @@
                                     <MudTextField @bind-Value="@_anthropicApiKey" Label="Anthropic API Key" 
                                                  InputType="InputType.Password" Variant="Variant.Outlined" Class="mt-3"/>
                                     <MudSelect @bind-Value="@_anthropicModel" Label="Claude Model" Variant="Variant.Outlined" Class="mt-3">
-                                        <MudSelectItem Value="@("claude-3.7-sonnet")">Claude 3.7 Sonnet ($3/$15 per 1M)</MudSelectItem>
-                                        <MudSelectItem Value="@("claude-3.5-sonnet")">Claude 3.5 Sonnet ($3/$15 per 1M)</MudSelectItem>
-                                        <MudSelectItem Value="@("claude-3-haiku")">Claude 3 Haiku ($0.25/$1.25 per 1M)</MudSelectItem>
+                                        <MudSelectItem Value="@("claude-3.7-sonnet")">Claude 3.7 Sonnet</MudSelectItem>
+                                        <MudSelectItem Value="@("claude-3.5-sonnet")">Claude 3.5 Sonnet</MudSelectItem>
+                                        <MudSelectItem Value="@("claude-3-haiku")">Claude 3 Haiku</MudSelectItem>
                                     </MudSelect>
                                 }
                                 
@@ -270,8 +295,8 @@
                                     <MudTextField @bind-Value="@_xaiApiKey" Label="xAI API Key" 
                                                  InputType="InputType.Password" Variant="Variant.Outlined" Class="mt-3"/>
                                     <MudSelect @bind-Value="@_xaiModel" Label="Grok Model" Variant="Variant.Outlined" Class="mt-3">
-                                        <MudSelectItem Value="@("grok-4")">Grok 4 ($3/$15 per 1M)</MudSelectItem>
-                                        <MudSelectItem Value="@("grok-3")">Grok 3 ($2/$10 per 1M)</MudSelectItem>
+                                        <MudSelectItem Value="@("grok-4")">Grok 4</MudSelectItem>
+                                        <MudSelectItem Value="@("grok-3")">Grok 3</MudSelectItem>
                                     </MudSelect>
                                 }
                             }
@@ -281,8 +306,8 @@
                                 <MudTextField @bind-Value="@_cohereApiKey" Label="Cohere API Key" 
                                              InputType="InputType.Password" Variant="Variant.Outlined" Class="mt-3"/>
                                 <MudSelect @bind-Value="@_cohereRerankModel" Label="Rerank Model" Variant="Variant.Outlined" Class="mt-3">
-                                    <MudSelectItem Value="@("rerank-v3.5")">rerank-v3.5 (najnowszy, $1/1K searches)</MudSelectItem>
-                                    <MudSelectItem Value="@("rerank-v3")">rerank-v3 ($1/1K searches)</MudSelectItem>
+                                    <MudSelectItem Value="@("rerank-v3.5")">rerank-v3.5</MudSelectItem>
+                                    <MudSelectItem Value="@("rerank-v3")">rerank-v3</MudSelectItem>
                                     <MudSelectItem Value="@("rerank-multilingual-v3.0")">rerank-multilingual-v3.0</MudSelectItem>
                                 </MudSelect>
                             }
@@ -295,7 +320,7 @@
                         <MudCardHeader>
                             <CardHeaderContent>
                                 <MudStack Row AlignItems="AlignItems.Center" Spacing="1">
-                                    <MudText Typo="Typo.h6">Szybki model analizy i reranku</MudText>
+                                    <MudText Typo="Typo.h6">Analiza zapytania</MudText>
                                     <MudTooltip Text="Model używany do krótkiej analizy zapytania (rewrite) i szybkiego rerankingu. Rekomendowany: Gemini 2.5 Flash Lite (bardzo szybki, niski koszt)." Placement="Placement.Right">
                                         <MudIcon Color="Color.Info" Icon="@Icons.Material.Filled.HelpOutline" Style="cursor:pointer"/>
                                     </MudTooltip>
@@ -303,36 +328,33 @@
                             </CardHeaderContent>
                         </MudCardHeader>
                         <MudCardContent>
-                            <MudSelect @bind-Value="@_analysisProvider" Label="Provider" Variant="Variant.Outlined">
-                                <MudSelectItem Value="@("GoogleGemini")">🔍 Google Gemini</MudSelectItem>
-                                <MudSelectItem Value="@("OpenAI")">🤖 OpenAI</MudSelectItem>
+                            <MudSelect @bind-Value="@_analysisProvider" Label="Dostawca" Variant="Variant.Outlined">
+                                <MudSelectItem Value="@("GoogleGemini")">Google Gemini</MudSelectItem>
+                                <MudSelectItem Value="@("OpenAI")">OpenAI</MudSelectItem>
                             </MudSelect>
 
                             @if (_analysisProvider == "GoogleGemini")
                             {
                                 <MudSelect @bind-Value="@_analysisModelGemini" Label="Model" Variant="Variant.Outlined" Class="mt-3">
-                                    <MudSelectItem Value="@("gemini-2.5-flash-lite")">gemini-2.5-flash-lite (najszybszy)</MudSelectItem>
-                                    <MudSelectItem Value="@("gemini-2.5-flash")">gemini-2.5-flash (szybki, lepsza jakość)</MudSelectItem>
+                                    <MudSelectItem Value="@("gemini-2.5-flash-lite")">gemini-2.5-flash-lite</MudSelectItem>
+                                    <MudSelectItem Value="@("gemini-2.5-flash")">gemini-2.5-flash</MudSelectItem>
                                 </MudSelect>
-                                <MudText Typo="Typo.caption" Class="mt-1">Flash Lite: minimalny koszt i opóźnienie. Flash: więcej jakości przy niewielkim koszcie opóźnienia.</MudText>
                             }
 
                             @if (_analysisProvider == "OpenAI")
                             {
                                 <MudSelect @bind-Value="@_analysisModelOpenAI" Label="Model" Variant="Variant.Outlined" Class="mt-3">
-                                    <MudSelectItem Value="@("gpt-5-nano")">gpt-5-nano (najszybszy)</MudSelectItem>
-                                    <MudSelectItem Value="@("gpt-4o-mini")">gpt-4o-mini (szybki, lepsza jakość)</MudSelectItem>
+                                    <MudSelectItem Value="@("gpt-5-nano")">gpt-5-nano</MudSelectItem>
+                                    <MudSelectItem Value="@("gpt-4o-mini")">gpt-4o-mini</MudSelectItem>
                                 </MudSelect>
-                                <MudText Typo="Typo.caption" Class="mt-1">Nano: minimalny koszt i opóźnienie. 4o-mini: lepsze rozumowanie kosztem nieco większej latencji.</MudText>
                             }
 
-                            <MudCheckBox T="bool" @bind-Value="_useAnalysisModelAsDefault" Label="Używaj jako domyślnego do rewrite & rerank" Class="mt-2" />
+                            <MudCheckBox T="bool" @bind-Value="_useAnalysisModelAsDefault" Label="Używaj przy zmianie treści zapytania i kolejności wyników" Class="mt-2" />
                             <MudStack Row AlignItems="AlignItems.Center" Spacing="1" Class="mt-2">
                                 <MudTooltip Text="Włącza szczegółowe logowanie kroków pipeline'u RAG (pre‑analysis, retrieval, fuzja, rerank, generacja)." Placement="Placement.Right">
                                     <MudIcon Color="Color.Info" Icon="@Icons.Material.Filled.HelpOutline" Style="cursor:pointer"/>
                                 </MudTooltip>
-                                <MudSwitch T="bool" @bind-Value="_verboseLogging" Color="Color.Info" @bind-Value:after="OnVerboseChanged" />
-                                <MudText Typo="Typo.subtitle2">Szczegółowe logowanie RAG</MudText>
+                                <MudSwitch T="bool" @bind-Value="_verboseLogging" Color="Color.Info" Label="Szczegółowe logowanie RAG" AriaLabel="Szczegółowe logowanie RAG" />
                             </MudStack>
                         </MudCardContent>
                     </MudCard>
@@ -352,13 +374,19 @@
                         </MudCardHeader>
                         <MudCardContent>
                             <MudSelect @bind-Value="@_fusionStrategy" Label="Strategia" Variant="Variant.Outlined">
-                                <MudSelectItem Value="@("Weighted")">Weighted (domyślna)</MudSelectItem>
+                                <MudSelectItem Value="@("Weighted")">Suma ważona</MudSelectItem>
                                 <MudSelectItem Value="@("RRF")">RRF (Reciprocal Rank Fusion)</MudSelectItem>
                             </MudSelect>
                             @if (_fusionStrategy == "Weighted")
                             {
-                                <MudSlider @bind-Value="_semanticWeight" Min="0" Max="1" Step="0.05" ValueLabel="true" Class="mt-3" />
-                                <MudText Typo="Typo.caption">Waga semantic: @_semanticWeight</MudText>
+                                <label for="semantic-weight" class="ra-weight-label">
+                                    Waga podobieństwa semantycznego
+                                    <output for="semantic-weight">@WeightLabel</output>
+                                </label>
+                                <input id="semantic-weight" class="ra-weight" type="range"
+                                       min="0" max="1" step="0.05" aria-valuetext="@WeightLabel"
+                                       @bind="_semanticWeight" @bind:event="oninput"
+                                       @bind:culture="System.Globalization.CultureInfo.InvariantCulture" />
                             }
                             else
                             {
@@ -371,44 +399,34 @@
                     <MudCard>
                         <MudCardHeader>
                             <CardHeaderContent>
-                                <MudText Typo="Typo.h6">Informacje o rerankerze</MudText>
+                                <MudText Typo="Typo.h6">Jak powstaje ranking</MudText>
                             </CardHeaderContent>
                         </MudCardHeader>
                         <MudCardContent>
-                            @if (_rerankingProvider == "Cohere")
-                            {
-                                <MudChip T="string" Color="Color.Primary" Size="Size.Small">1000 max dokumentów</MudChip>
-                                <MudChip T="string" Color="Color.Secondary" Size="Size.Small">$1/1K wyszukiwań</MudChip>
-                                <MudChip T="string" Color="Color.Info" Size="Size.Small">Wielojęzyczny</MudChip>
-                                <MudText Typo="Typo.body2" Class="mt-2">
-                                    Dedykowany model rerankingu Cohere - najlepsza jakość dla semantic search, wsparcie dla 100+ języków.
-                                </MudText>
-                            }
-                            else if (_rerankingProvider == "LLM")
-                            {
-                                <MudChip T="string" Color="Color.Warning" Size="Size.Small">Wysokie koszty</MudChip>
-                                <MudChip T="string" Color="Color.Info" Size="Size.Small">Najlepsze rozumowanie</MudChip>
-                                <MudChip T="string" Color="Color.Success" Size="Size.Small">Z uzasadnieniami</MudChip>
-                                <MudText Typo="Typo.body2" Class="mt-2">
-                                    LLM-based reranking używa pełnych modeli językowych do głębokiej analizy relevancji z uzasadnieniami.
-                                </MudText>
-                            }
-                            else
-                            {
-                                <MudChip T="string" Color="Color.Success" Size="Size.Small">Darmowy</MudChip>
-                                <MudChip T="string" Color="Color.Info" Size="Size.Small">Szybki</MudChip>
-                                <MudChip T="string" Color="Color.Primary" Size="Size.Small">Similarity-based</MudChip>
-                                <MudText Typo="Typo.body2" Class="mt-2">
-                                    Standardowy reranking oparty na similarity score - szybki i efektywny kosztowo.
-                                </MudText>
-                            }
+                            <MudText Typo="Typo.body2">
+                                @if (_rerankingProvider == "Cohere")
+                                {
+                                    <text>Usługa Cohere ocenia dopasowanie fragmentów do pytania.
+                                        Sprawdź dostęp do wybranego modelu i cennik swojego konta.</text>
+                                }
+                                else if (_rerankingProvider == "LLM")
+                                {
+                                    <text>Model językowy porównuje pytanie z wybranymi fragmentami.
+                                        Przed włączeniem tej opcji sprawdź zasady przekazywania treści dostawcy.</text>
+                                }
+                                else
+                                {
+                                    <text>Wyniki są porządkowane według podobieństwa. W rankingu hybrydowym
+                                        możesz łączyć głosy list wyników lub ustawić ich wagi.</text>
+                                }
+                            </MudText>
                         </MudCardContent>
                     </MudCard>
                 </MudItem>
             </MudGrid>
-        </MudTabPanel>
-        
-        <MudTabPanel Text="💾 Baza danych" Icon="@Icons.Material.Filled.Storage">
+        }
+        else if (ActiveSection == "baza")
+        {
             <MudGrid>
                 <MudItem xs="12" md="6">
                     <MudCard>
@@ -418,10 +436,10 @@
                             </CardHeaderContent>
                         </MudCardHeader>
                         <MudCardContent>
-                            <MudTextField @bind-Value="@_postgresConnectionString" Label="Connection String" 
-                                         Variant="Variant.Outlined" Lines="2"/>
-                            <MudText Typo="Typo.caption" Class="mt-1">
-                                Przykład: Host=localhost;Port=5432;Database=ragdb;Username=postgres;Password=postgres
+                            <MudText Typo="Typo.body2">Połączenie skonfigurowano na serwerze.</MudText>
+                            <MudText Typo="Typo.body2" Class="mt-2 connection-setting">
+                                Zmień <code>RAG__PostgreSQL__ConnectionString</code> w konfiguracji serwera
+                                i uruchom panel ponownie.
                             </MudText>
                         </MudCardContent>
                     </MudCard>
@@ -435,12 +453,19 @@
                             </CardHeaderContent>
                         </MudCardHeader>
                         <MudCardContent>
-                            <MudTextField @bind-Value="@_neo4jConnectionString" Label="Connection String" 
-                                         Variant="Variant.Outlined"/>
-                            <MudTextField @bind-Value="@_neo4jUsername" Label="Username" 
-                                         Variant="Variant.Outlined" Class="mt-3"/>
-                            <MudTextField @bind-Value="@_neo4jPassword" Label="Password" 
-                                         InputType="InputType.Password" Variant="Variant.Outlined" Class="mt-3"/>
+                            <MudText Typo="Typo.body2">
+                                @(GraphDb.IsConfigured ? "Połączenie skonfigurowano na serwerze." : "Neo4j jest wyłączony.")
+                            </MudText>
+                            <MudText Typo="Typo.body2" Class="mt-2">
+                                @if (GraphDb.IsConfigured)
+                                {
+                                    <a href="/graph">Otwórz graf wiedzy</a>
+                                }
+                                else
+                                {
+                                    <a href="/graph">Sprawdź, jak włączyć graf wiedzy</a>
+                                }
+                            </MudText>
                         </MudCardContent>
                     </MudCard>
                 </MudItem>
@@ -453,66 +478,62 @@
                             </CardHeaderContent>
                         </MudCardHeader>
                         <MudCardContent>
-                            <MudNumericField @bind-Value="_hnswM" Label="m" Variant="Variant.Outlined" Min="4" Max="128" Class="mr-3" />
-                            <MudNumericField @bind-Value="_hnswEfConstruction" Label="ef_construction" Variant="Variant.Outlined" Min="8" Max="512" />
-                            <MudNumericField @bind-Value="_hnswEfSearch" Label="ef_search (zapytania)" Variant="Variant.Outlined" Min="8" Max="512" Class="mt-3" />
-                            <MudText Typo="Typo.caption" Class="mt-1">ef_search jest ustawiany tymczasowo per-zapytanie podczas similarity search.</MudText>
+                            <RAGAdminPanel.Components.HnswEditor Disabled="@(!CanSave)" />
                         </MudCardContent>
-                        <MudCardActions>
-                            <MudButton Variant="Variant.Outlined" Color="Color.Warning" StartIcon="@Icons.Material.Filled.AutoFixHigh" OnClick="RebuildHnswIndex">Przebuduj indeks HNSW</MudButton>
-                        </MudCardActions>
                     </MudCard>
                 </MudItem>
             </MudGrid>
-        </MudTabPanel>
-    </MudTabs>
-    
-    <MudCard Class="mt-6">
-        <MudCardContent>
-            <MudStack Row Spacing="2">
-                <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Large" 
-                           StartIcon="@Icons.Material.Filled.Save"
-                           OnClick="SaveSettings">
-                    Zapisz ustawienia
-                </MudButton>
-                <MudButton Variant="Variant.Outlined" Color="Color.Info" 
-                           StartIcon="@Icons.Material.Filled.Inventory"
-                           OnClick="TestConnections">
-                    Przetestuj połączenia
-                </MudButton>
-                <MudButton Variant="Variant.Outlined" Color="Color.Success" 
-                           StartIcon="@Icons.Material.Filled.Science"
-                           OnClick="TestPgVectorAndIndexes">
-                    Testuj pgvector i indeksy
-                </MudButton>
-                <MudButton Variant="Variant.Outlined" Color="Color.Warning" 
-                           StartIcon="@Icons.Material.Filled.AutoFixHigh"
-                           OnClick="RebuildHnswIndex">
-                    Przebuduj indeks HNSW
-                </MudButton>
-                <MudButton Variant="Variant.Outlined" Color="Color.Secondary"
-                           StartIcon="@Icons.Material.Filled.LibraryAdd"
-                           OnClick="LoadDemoData">
-                    Załaduj dane demo
-                </MudButton>
-                <MudButton Variant="Variant.Outlined" Color="Color.Error"
-                           StartIcon="@Icons.Material.Filled.MedicalServices"
-                           OnClick="FullHealthcheck">
-                    Pełny healthcheck
-                </MudButton>
-                <MudButton Variant="Variant.Text" Color="Color.Info" StartIcon="@Icons.Material.Filled.Description" Href="/docs/RAG_PIPELINE.md" Target="_blank">
-                    Jak działa RAG?
-                </MudButton>
-            </MudStack>
-            <MudText Typo="Typo.caption" Class="mt-2" Align="Align.Center">
-                Uwaga: Niektóre zmiany wymagają restartu aplikacji
-            </MudText>
-        </MudCardContent>
-    </MudCard>
-</MudContainer>
+        }
+    </section>
+
+    <section class="ra-card ra-settings-actions" aria-labelledby="settings-actions-title">
+        <h2 id="settings-actions-title">Zapis i diagnostyka</h2>
+        <p>Test połączeń może wywołać usługę dostawcy. Dodanie przykładu zapisuje dokument
+           i oblicza jego wektory. Usługi zewnętrzne mogą naliczyć opłatę.</p>
+        <div class="ra-settings-buttons">
+            <MudButton Variant="Variant.Filled" Color="Color.Primary"
+                       StartIcon="@Icons.Material.Filled.Save" Disabled="@(!CanSave)" OnClick="SaveSettings">Zapisz ustawienia</MudButton>
+            <MudButton Variant="Variant.Outlined" Color="Color.Primary"
+                       StartIcon="@Icons.Material.Filled.Inventory" Disabled="@(!CanSave)" OnClick="TestConnections">Test połączeń</MudButton>
+            <MudButton Variant="Variant.Outlined" Color="Color.Primary"
+                       StartIcon="@Icons.Material.Filled.Science" Disabled="@(!CanSave)" OnClick="TestPgVectorAndIndexes">Test pgvector i indeksów</MudButton>
+            <MudButton Variant="Variant.Outlined" Color="Color.Primary"
+                       StartIcon="@Icons.Material.Filled.LibraryAdd" Disabled="@(!CanSave)" OnClick="LoadDemoData">Dodaj przykład</MudButton>
+            <MudButton Variant="Variant.Outlined" Color="Color.Primary"
+                       StartIcon="@Icons.Material.Filled.MedicalServices" Disabled="@(!CanSave)" OnClick="FullHealthcheck">Stan wyszukiwania</MudButton>
+        </div>
+        <details>
+            <summary>Jak działa RAG?</summary>
+            <p>Panel dzieli dokument na fragmenty i zapisuje wektory, które opisują ich treść.
+               Przy pytaniu szuka pasujących fragmentów. Model może użyć ich jako źródeł odpowiedzi.
+               W widoku <a href="/evaluation">Ocena wyszukiwania</a> sprawdzisz, czy właściwy fragment
+               znalazł się wśród pierwszych wyników.</p>
+        </details>
+    </section>
+</div>
+}
 
 @code {
-    private const string SettingsStorageKey = "rag_ui_settings_v1";
+    private static readonly (string Id, string Name)[] Sections =
+    [
+        ("wektory", "Wektory"),
+        ("czat", "Czat"),
+        ("ranking", "Ranking"),
+        ("baza", "Baza danych")
+    ];
+
+    [SupplyParameterFromQuery(Name = "sekcja")]
+    public string? SectionId { get; set; }
+    private string ActiveSection => SectionId is "czat" or "ranking" or "baza" ? SectionId : "wektory";
+
+    private bool _loading = true;
+    private bool _readFailed;
+    private bool _changed;
+    private ProfileRevision? _revision;
+
+    private bool _saving;
+    private Guid? _profileTenant;
+    private bool CanSave => !_saving && !_changed && !_loading && _profileTenant == Tenant.TenantId;
     private const string SettingsProfile = "default";
     // Embedding provider settings
     private string _embeddingProvider = "Local";
@@ -549,13 +570,6 @@
     private int _rrfK = 60;
     
     // Database settings
-    private string _postgresConnectionString = "Host=localhost;Port=5432;Database=ragdb;Username=postgres;Password=postgres";
-    private string _neo4jConnectionString = "bolt://localhost:7687";
-    private string _neo4jUsername = "neo4j";
-    private string _neo4jPassword = "password";
-    private int _hnswM = 16;
-    private int _hnswEfConstruction = 64;
-    private int _hnswEfSearch = 100;
     
     // Chat LLM settings
     private string _chatProvider = "OpenAI";
@@ -580,16 +594,7 @@
     private string _customOpenAIChatModel = "gpt-4o";
     private string _customOpenAIEmbeddingModel = "text-embedding-3-small";
     
-    private record ModelInfo(int Dimensions, decimal Cost, int MaxTokens, string Description);
-    
-    private ModelInfo GetOpenAIModelInfo(string model) => model switch
-    {
-        "text-embedding-3-small" => new(1536, 0.02m, 8191, "Najbardziej ekonomiczny model OpenAI, świetny do general-purpose wyszukiwania wektorowego."),
-        // Efektywnie clamp do 1536 — backend wymusza dimensions<=1536 dla zgodności z pgvector(1536)
-        "text-embedding-3-large" => new(1536, 0.13m, 8191, "Model large, ale efektywnie 1536 wymiarów (clamp) dla zgodności i kosztów."),
-        "text-embedding-ada-002" => new(1536, 0.10m, 8191, "Legacy model OpenAI, nadal popularny i niezawodny."),
-        _ => new(1536, 0.10m, 8191, "Nieznany model")
-    };
+    private string WeightLabel => $"{Math.Round(_semanticWeight * 100)}%";
     
     private async Task TestConnections()
     {
@@ -601,19 +606,27 @@
                 if (dbOk) Snackbar.Add("PostgreSQL: OK", Severity.Success); else Snackbar.Add("PostgreSQL: Brak połączenia", Severity.Error);
             }
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            Snackbar.Add($"PostgreSQL error: {ex.Message}", Severity.Error);
+            Snackbar.Add("Nie udało się połączyć z PostgreSQL.", Severity.Error);
         }
         
-        try
+        if (!GraphDb.IsConfigured)
         {
-            var graphOk = await GraphDb.TestConnectionAsync();
-            if (graphOk) Snackbar.Add("Neo4j: OK", Severity.Success); else Snackbar.Add("Neo4j: Brak połączenia", Severity.Error);
+            Snackbar.Add("Neo4j jest wyłączony. Pominięto test grafu.", Severity.Info);
         }
-        catch (Exception ex)
+        else
         {
-            Snackbar.Add($"Neo4j error: {ex.Message}", Severity.Error);
+            try
+            {
+                var graphOk = await GraphDb.TestConnectionAsync();
+                if (graphOk) Snackbar.Add("Nawiązano połączenie z Neo4j.", Severity.Success);
+                else Snackbar.Add("Nie udało się połączyć z Neo4j.", Severity.Error);
+            }
+            catch (Exception)
+            {
+                Snackbar.Add("Nie udało się połączyć z Neo4j.", Severity.Error);
+            }
         }
         
         try
@@ -631,7 +644,8 @@
 
     private async Task SaveSettings()
     {
-        // Prosta walidacja i feedback
+        if (!CanSave) return;
+
         if (_embeddingProvider == "OpenAI" && string.IsNullOrWhiteSpace(_openAIApiKey))
         {
             Snackbar.Add("OpenAI API Key jest wymagany dla providera OpenAI.", Severity.Warning);
@@ -663,21 +677,7 @@
             return;
         }
 
-        try
-        {
-            // Zapisz konfigurację embedding providera do bazy danych
-            await SaveEmbeddingSettingsToDatabase();
-            
-            // Dodatkowo zapis do Local Storage dla kompatybilności
-            await SaveToLocalStorage();
-            
-            await Task.Delay(500);
-            Snackbar.Add("Ustawienia zapisane pomyślnie do bazy danych i local storage!", Severity.Success);
-        }
-        catch (Exception ex)
-        {
-            Snackbar.Add($"Błąd podczas zapisywania ustawień: {ex.Message}", Severity.Error);
-        }
+        await WriteProfileAsync(reset: false);
     }
 
     private async Task TestPgVectorAndIndexes()
@@ -728,21 +728,6 @@
         catch (Exception ex)
         {
             Snackbar.Add($"Błąd testu pgvector: {ex.Message}", Severity.Error);
-        }
-    }
-
-    private async Task RebuildHnswIndex()
-    {
-        try
-        {
-            await using var db = await DbFactory.CreateTenantDbContextAsync(Tenant);
-            await db.Database.ExecuteSqlRawAsync("DROP INDEX IF EXISTS idx_document_embeddings_vector");
-            await db.Database.ExecuteSqlRawAsync($"CREATE INDEX idx_document_embeddings_vector ON document_embeddings USING hnsw (embedding vector_cosine_ops) WITH (m={_hnswM}, ef_construction={_hnswEfConstruction});");
-            Snackbar.Add("Indeks HNSW przebudowany.", Severity.Success);
-        }
-        catch (Exception ex)
-        {
-            Snackbar.Add($"Błąd przebudowy indeksu HNSW: {ex.Message}", Severity.Error);
         }
     }
 
@@ -830,6 +815,16 @@
         public string AnalysisModelOpenAI { get; set; } = "gpt-4o-mini";
         public bool UseAnalysisModelAsDefault { get; set; } = true;
 
+        public string? RerankingProvider { get; set; }
+        public string? LlmRerankProvider { get; set; }
+        public string? CohereRerankModel { get; set; }
+        public string? AnthropicRerankModel { get; set; }
+        public string? XaiRerankModel { get; set; }
+        public string? OpenRouterBaseUrl { get; set; }
+        public string? OpenRouterChatModel { get; set; }
+        public string? CustomOpenAIBaseUrl { get; set; }
+        public string? CustomOpenAIChatModel { get; set; }
+        public string? CustomOpenAIEmbeddingModel { get; set; }
         // Fusion
         public string FusionStrategy { get; set; } = "Weighted";
         public double SemanticWeight { get; set; } = 0.7;
@@ -837,14 +832,25 @@
         public bool VerboseLogging { get; set; } = false;
     }
 
-    protected override async Task OnInitializedAsync()
+    protected override Task OnInitializedAsync() => LoadProfileAsync();
+
+    private async Task LoadProfileAsync()
     {
+        _loading = true;
+        _profileTenant = null;
+        _revision = null;
+        _changed = false;
+        _readFailed = false;
         try
         {
+            var tenant = Tenant.TenantId;
             var dbSettings = await SettingsService.GetUiSettingsAsync(SettingsProfile);
+            if (Tenant.TenantId != tenant) return;
+            _revision = ProfileRevision.From(dbSettings);
             if (dbSettings is not null && !string.IsNullOrWhiteSpace(dbSettings.Data))
             {
-                var s = System.Text.Json.JsonSerializer.Deserialize<PersistedSettings>(dbSettings.Data);
+                var s = System.Text.Json.JsonSerializer.Deserialize<PersistedSettings>(dbSettings.Data)
+                    ?? throw new System.Text.Json.JsonException("Expected a settings object.");
                 if (s is not null)
                 {
                     _embeddingProvider = s.EmbeddingProvider;
@@ -878,30 +884,36 @@
                     _analysisModelOpenAI = s.AnalysisModelOpenAI ?? _analysisModelOpenAI;
                     _useAnalysisModelAsDefault = s.UseAnalysisModelAsDefault;
 
+                    _rerankingProvider = s.RerankingProvider ?? _rerankingProvider;
+                    _llmRerankProvider = s.LlmRerankProvider ?? _llmRerankProvider;
+                    _cohereRerankModel = s.CohereRerankModel ?? _cohereRerankModel;
+                    _anthropicModel = s.AnthropicRerankModel ?? _anthropicModel;
+                    _xaiModel = s.XaiRerankModel ?? _xaiModel;
+                    _openRouterBaseUrl = s.OpenRouterBaseUrl ?? _openRouterBaseUrl;
+                    _openRouterModel = s.OpenRouterChatModel ?? _openRouterModel;
+                    _customOpenAIBaseUrl = s.CustomOpenAIBaseUrl ?? _customOpenAIBaseUrl;
+                    _customOpenAIChatModel = s.CustomOpenAIChatModel ?? _customOpenAIChatModel;
+                    _customOpenAIEmbeddingModel = s.CustomOpenAIEmbeddingModel ?? _customOpenAIEmbeddingModel;
+
                     _fusionStrategy = s.FusionStrategy ?? _fusionStrategy;
                     _semanticWeight = s.SemanticWeight;
                     _rrfK = s.RrfK;
                     _verboseLogging = s.VerboseLogging;
                 }
             }
+            if (Tenant.TenantId == tenant) _profileTenant = tenant;
         }
-        catch { }
-
-        // Załaduj domyślne wartości HNSW z konfiguracji serverowej
-        try
+        catch (Exception)
         {
-            var cfg = RagConfig?.Value?.PostgreSQL;
-            if (cfg is not null)
-            {
-                _hnswM = cfg.HnswM;
-                _hnswEfConstruction = cfg.HnswEfConstruction;
-                _hnswEfSearch = cfg.HnswEfSearch;
-            }
+            _readFailed = true;
         }
-        catch { }
+        finally
+        {
+            _loading = false;
+        }
     }
 
-    private async Task SaveEmbeddingSettingsToDatabase()
+    private Dictionary<string, object> EmbeddingSettings()
     {
         // Zapisz konfigurację embedding providera do UI Settings (bazy danych)
         var settingsData = new Dictionary<string, object>();
@@ -910,7 +922,7 @@
         settingsData["EmbeddingProvider"] = _embeddingProvider;
         
         // Zapisz odpowiednie klucze API w zależności od providera
-        switch (_embeddingProvider.ToLower())
+        switch (_embeddingProvider.ToLowerInvariant())
         {
             case "openai":
                 settingsData["OpenAIApiKey"] = _openAIApiKey ?? "";
@@ -933,35 +945,12 @@
                 settingsData["OllamaEmbeddingModel"] = _ollamaEmbeddingModel ?? "nomic-embed-text";
                 break;
         }
-        
-        // Serialize settings and save to database using SettingsService
-        var json = System.Text.Json.JsonSerializer.Serialize(settingsData);
-        
-        // Get existing UI settings and merge
-        var existingData = new Dictionary<string, object>();
-        var existingSettings = await SettingsService.GetUiSettingsAsync("default");
-        if (existingSettings != null && !string.IsNullOrWhiteSpace(existingSettings.Data))
-        {
-            try
-            {
-                existingData = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, object>>(existingSettings.Data) ?? new();
-            }
-            catch { }
-        }
-        
-        // Update with new embedding settings
-        foreach (var kvp in settingsData)
-        {
-            existingData[kvp.Key] = kvp.Value;
-        }
-        
-        // Save merged settings using SettingsService
-        await SettingsService.SaveUiSettingsAsync("default", existingData);
+        return settingsData;
     }
 
-    private async Task SaveToLocalStorage()
+    private PersistedSettings CollectSettings()
     {
-        var s = new PersistedSettings
+        return new PersistedSettings
         {
             EmbeddingProvider = _embeddingProvider,
             OpenAIApiKey = _openAIApiKey,
@@ -988,6 +977,16 @@
             ChatXaiModel = _chatXaiModel,
             ChatCohereApiKey = _chatCohereApiKey,
             ChatCohereModel = _chatCohereModel,
+            RerankingProvider = _rerankingProvider,
+            LlmRerankProvider = _llmRerankProvider,
+            CohereRerankModel = _cohereRerankModel,
+            AnthropicRerankModel = _anthropicModel,
+            XaiRerankModel = _xaiModel,
+            OpenRouterBaseUrl = _openRouterBaseUrl,
+            OpenRouterChatModel = _openRouterModel,
+            CustomOpenAIBaseUrl = _customOpenAIBaseUrl,
+            CustomOpenAIChatModel = _customOpenAIChatModel,
+            CustomOpenAIEmbeddingModel = _customOpenAIEmbeddingModel,
             AnalysisProvider = _analysisProvider,
             AnalysisModelGemini = _analysisModelGemini,
             AnalysisModelOpenAI = _analysisModelOpenAI,
@@ -997,24 +996,60 @@
             RrfK = _rrfK,
             VerboseLogging = _verboseLogging
         };
-        await SettingsService.SaveUiSettingsAsync(SettingsProfile, s);
-        Snackbar.Add("Zapisano ustawienia w bazie danych.", Severity.Success);
+    }
+
+    private Task ResetProfileAsync() => WriteProfileAsync(reset: true);
+
+    private async Task WriteProfileAsync(bool reset)
+    {
+        if (!CanSave || _profileTenant is not { } tenant) return;
+        _saving = true;
         try
         {
-            // Poinformuj dashboard przez SignalR po stronie klienta
-            await JS.InvokeVoidAsync("(async () => { try { const c = new signalR.HubConnectionBuilder().withUrl('/hubs/settings').build(); await c.start(); await c.invoke('JoinTenant', '00000000-0000-0000-0000-000000000001'); await c.stop(); } catch(e) { console.warn(e); } })");
+            var fields = reset ? new PersistedSettings() : CollectSettings();
+            // The profile also stores provider aliases for the runtime reader.
+            // Reset those fields together with the form, preserving unrelated sections.
+            var provider = reset ? new Dictionary<string, object>
+            {
+                ["GoogleGeminiApiKey"] = string.Empty,
+                ["GoogleGeminiEmbeddingModel"] = fields.GeminiEmbeddingModel,
+                ["AzureOpenAIApiKey"] = string.Empty,
+                ["AzureOpenAIEndpoint"] = string.Empty
+            } : EmbeddingSettings();
+            var result = await SettingsService.SaveProfileAsync(tenant, SettingsProfile, _revision, fields, provider);
+            if (Tenant.TenantId != tenant)
+            {
+                _profileTenant = null;
+                return;
+            }
+            switch (result)
+            {
+                case ProfileStored saved:
+                    _revision = saved.Revision;
+                    if (reset)
+                    {
+                        await LoadProfileAsync();
+                        if (_readFailed || _profileTenant != tenant) return;
+                    }
+                    Snackbar.Add(reset ? "Przywrócono ustawienia początkowe." : "Zapisano ustawienia organizacji.",
+                        Severity.Success);
+                    break;
+                case ProfileChanged:
+                    _changed = true;
+                    break;
+                case OrganizationChanged:
+                    _profileTenant = null;
+                    break;
+            }
         }
-        catch { }
+        catch (Exception)
+        {
+            Snackbar.Add("Nie udało się zapisać ustawień. Wczytaj ponownie profil wybranej organizacji.", Severity.Error);
+        }
+        finally
+        {
+            _saving = false;
+        }
     }
 
-    private async Task ClearLocalStorage()
-    {
-        await SettingsService.SaveUiSettingsAsync(SettingsProfile, new PersistedSettings());
-        Snackbar.Add("Zresetowano ustawienia (DB).", Severity.Info);
-    }
-
-    private void OnVerboseChanged()
-    {
-        // hook – aktualizacja trwa w pamięci; zapis przez SaveSettings
-    }
 }

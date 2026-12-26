@@ -29,13 +29,33 @@ Zbuduj rozwiązanie w katalogu głównym projektu. SmartComponents dostarcza lok
 
 `dotnet build RAGAdminPanel.sln -c Release --no-restore`
 
-Ustaw zmienną środowiskową `RAG__PostgreSQL__ConnectionString` dla procesu panelu. Wskaż jawnie wybraną bazę. Przed startem sprawdź ustawienia dostawców i grafu w swojej konfiguracji. Nie umieszczaj danych dostępowych w Git. Poniższe polecenie pomija profile IDE i otwiera panel tylko lokalnie.
+Ustaw połączenie dla jednej sesji terminala. W PowerShell 7 otwórz nową kartę i wykonaj poniższe polecenia. Wprowadź połączenie do własnej bazy po wyświetleniu pytania. Polecenia w historii terminala pozostaną bez jego wartości.
 
-`dotnet run --project src/RAGAdminPanel -c Release --no-build --no-launch-profile -- --environment Development --urls http://localhost:51843`
+```powershell
+$panel = "src/RAGAdminPanel"
+try {
+    $env:RAG__PostgreSQL__ConnectionString = Read-Host "Połączenie PostgreSQL" -MaskInput
+    dotnet run --project $panel -c Release --no-build --launch-profile demo
+}
+finally {
+    Remove-Item Env:RAG__PostgreSQL__ConnectionString -ErrorAction SilentlyContinue
+}
+```
 
-[Otwórz panel na localhost:51843](http://localhost:51843)
+W Bash możesz skorzystać z podpowiedzi bez wyświetlania wpisywanej wartości. Nawiasy ograniczają czas życia zmiennej do tego uruchomienia.
 
-Podczas startu aplikacja próbuje uaktualnić schemat. Przed aktualizacją istniejącej bazy wykonaj jej kopię. Migracje dodają między innymi tabelę pomiarów i opcjonalne pola zakresu oraz metadanych. Stare fragmenty pozostają bez pozycji do ponownego przetworzenia źródła. [Fabryka narzędzi EF](../src/RAGAdminPanel/Data/DesignTimeRagContextFactory.cs) używa osobnej zmiennej `RAG_DESIGN_CONNECTION`. Nie uruchamia panelu podczas generowania migracji.
+```bash
+(
+  read -r -s -p "Połączenie PostgreSQL " RAG__PostgreSQL__ConnectionString
+  printf '\n'
+  export RAG__PostgreSQL__ConnectionString
+  dotnet run --project src/RAGAdminPanel -c Release --no-build --launch-profile demo
+)
+```
+
+[Otwórz panel na porcie 51843](http://localhost:51843). [Profil demo](../src/RAGAdminPanel/Properties/launchSettings.json) włącza lokalny model wektorowy, ranking semantyczny i wyłącza połączenie z Neo4j. Oddzielny [przewodnik po konfiguracji](CONFIGURATION.md) pokazuje, jak zapamiętać ustawienie w magazynie deweloperskim .NET.
+
+Przy starcie panel sprawdza połączenie i stosuje migracje. Przed aktualizacją istniejącej bazy wykonaj jej kopię. Stare fragmenty pozostają bez pozycji do ponownego przetworzenia źródła. [Fabryka narzędzi EF](../src/RAGAdminPanel/Data/DesignTimeRagContextFactory.cs) używa osobnej zmiennej `RAG_DESIGN_CONNECTION`. Generowanie migracji nie uruchamia panelu.
 
 ## Pierwsza próba w panelu
 
@@ -45,4 +65,4 @@ Podczas startu aplikacja próbuje uaktualnić schemat. Przed aktualizacją istni
 4. Przy zaimportowanym dokumencie otwórz listę fragmentów i wybierz **Podgląd**. Panel sprawdzi, czy zaznaczenie odpowiada treści w bazie.
 5. Otwórz **Ocena wyszukiwania**. Zacznij od próby po tytułach, potem przejdź do [własnych pytań](RETRIEVAL.md).
 
-Panel obsługuje też dostawców czatu, dodatkowe metody zmiany kolejności wyników i opcjonalny graf Neo4j. Uruchomienie modelu lub testu połączenia może wywołać płatną usługę. Ta instrukcja opisuje środowisko lokalne. Nie wystawiaj ustawień demonstracyjnych publicznie.
+Do podstawowej próby nie potrzebujesz połączenia z grafem. [Instrukcja Neo4j](GRAPH.md) pokazuje osobny wariant uruchomienia. Test połączenia z usługą zewnętrzną lub wywołanie modelu może wiązać się z opłatą. Używaj panelu lokalnie, wyłącznie w zaufanym środowisku.

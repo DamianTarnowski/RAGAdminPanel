@@ -81,6 +81,22 @@ public class RAGConfiguration
     /// Ustawienia diagnostyki i logowania
     /// </summary>
     public DiagnosticsConfig Diagnostics { get; set; } = new();
+
+    internal string? StorageConfigurationError()
+    {
+        if (string.IsNullOrWhiteSpace(PostgreSQL.ConnectionString))
+            return "Ustaw RAG__PostgreSQL__ConnectionString w środowisku serwera lub " +
+                "RAG:PostgreSQL:ConnectionString w magazynie deweloperskim .NET. Zobacz docs/START.md.";
+        try
+        {
+            _ = new Npgsql.NpgsqlConnectionStringBuilder(PostgreSQL.ConnectionString);
+        }
+        catch (Exception ex) when (ex is ArgumentException or FormatException or OverflowException)
+        {
+            return "Sprawdź składnię RAG__PostgreSQL__ConnectionString. Zobacz docs/START.md.";
+        }
+        return GraphDatabase.ConfigurationError();
+    }
 }
 
 public class OpenAIConfig
@@ -158,7 +174,7 @@ public class CustomOpenAIConfig
 
 public class PostgreSQLConfig
 {
-    public string ConnectionString { get; set; } = "Host=localhost;Database=ragdb;Username=postgres;Password=postgres";
+    public string ConnectionString { get; set; } = string.Empty;
     public string VectorTableName { get; set; } = "document_embeddings";
 
     // HNSW tuning and indexing options
@@ -171,9 +187,48 @@ public class PostgreSQLConfig
 public class GraphDatabaseConfig
 {
     public string Provider { get; set; } = "Neo4j"; // Neo4j, Memgraph, None
-    public string ConnectionString { get; set; } = "bolt://localhost:7687";
-    public string Username { get; set; } = "neo4j";
-    public string Password { get; set; } = "password";
+    public bool EnableAdminConsole { get; set; }
+    public string ConnectionString { get; set; } = string.Empty;
+    public string Username { get; set; } = string.Empty;
+    public string Password { get; set; } = string.Empty;
+
+    internal bool IsEmpty =>
+        string.IsNullOrWhiteSpace(ConnectionString) &&
+        string.IsNullOrWhiteSpace(Username) &&
+        string.IsNullOrWhiteSpace(Password);
+
+    private bool Disabled => string.Equals(Provider, "None", StringComparison.OrdinalIgnoreCase);
+    internal bool IsConfigured => !Disabled && !IsEmpty && ConfigurationError() is null;
+
+    internal string? ConfigurationError()
+    {
+        if (Disabled || IsEmpty) return null;
+        if (string.IsNullOrWhiteSpace(ConnectionString) || string.IsNullOrWhiteSpace(Username) ||
+            string.IsNullOrWhiteSpace(Password))
+            return "Neo4j wymaga kompletu ustawień RAG__GraphDatabase__ConnectionString, " +
+                "RAG__GraphDatabase__Username i RAG__GraphDatabase__Password. " +
+                "Aby uruchomić panel bez grafu, pozostaw wszystkie trzy pola puste.";
+
+        var memgraph = string.Equals(Provider, "Memgraph", StringComparison.OrdinalIgnoreCase);
+        if (!memgraph && !string.Equals(Provider, "Neo4j", StringComparison.OrdinalIgnoreCase))
+            return "Wybierz RAG__GraphDatabase__Provider spośród Neo4j, Memgraph i None.";
+        if (!IsValidAddress(ConnectionString, memgraph))
+            return "Sprawdź adres serwera w RAG__GraphDatabase__ConnectionString. " +
+                "Użyj schematu bolt lub neo4j i podaj dane logowania oddzielnie.";
+        return null;
+    }
+
+    internal static bool IsValidAddress(string address, bool memgraph = false)
+    {
+        if (!Uri.TryCreate(address, UriKind.Absolute, out var uri) ||
+            string.IsNullOrEmpty(uri.Host) || !string.IsNullOrEmpty(uri.UserInfo) || uri.Port == 0 ||
+            uri.AbsolutePath is not ("" or "/") || uri.Fragment.Length > 0 ||
+            uri.Scheme is not ("bolt" or "bolt+s" or "bolt+ssc" or "neo4j" or "neo4j+s" or "neo4j+ssc") ||
+            (memgraph && !uri.Scheme.StartsWith("bolt", StringComparison.Ordinal)) ||
+            (uri.Scheme.StartsWith("bolt", StringComparison.Ordinal) && uri.Query.Length > 0))
+            return false;
+        return true;
+    }
 }
 
 public class ChunkingConfig

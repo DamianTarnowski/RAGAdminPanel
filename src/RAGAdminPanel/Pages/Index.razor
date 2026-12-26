@@ -256,11 +256,7 @@
             <MudCard Class="mt-2 ra-wrap">
                 <MudCardContent>
                     <MudText Typo="Typo.body2" Class="mb-2">Parametry HNSW</MudText>
-                    <MudStack Row Spacing="1">
-                        <MudNumericField @bind-Value="_dashHnswM" Label="m" Variant="Variant.Outlined" Min="4" Max="128" Style="width:120px" />
-                        <MudNumericField @bind-Value="_dashHnswEfConstruction" Label="ef_construction" Variant="Variant.Outlined" Min="8" Max="512" Style="width:180px" />
-                        <MudButton Variant="Variant.Outlined" Color="Color.Warning" StartIcon="@Icons.Material.Filled.AutoFixHigh" OnClick="RebuildHnswIndexQuick">Przebuduj</MudButton>
-                    </MudStack>
+                    <RAGAdminPanel.Components.HnswEditor OnRebuilt="RefreshStatus" />
                 </MudCardContent>
             </MudCard>
         </MudItem>
@@ -287,8 +283,6 @@
     private string _chatModelPref = "Brak preferencji";
     private string[] _statQueryLabels = Array.Empty<string>();
     private List<ChartSeries<double>> _chartSeries = [];
-    private int _dashHnswM = 16;
-    private int _dashHnswEfConstruction = 64;
     private double? _avgLLMResponseMs;
     private double? _avgSearchMs;
     private static string FormatTime(double? value) => value.HasValue ? $"{value.Value:F1} ms" : "Brak pomiarów";
@@ -504,19 +498,4 @@
         }
     }
 
-    private async Task RebuildHnswIndexQuick()
-    {
-        try
-        {
-            await using var dbIdx = await DbFactory.CreateDbContextAsync();
-            await dbIdx.Database.ExecuteSqlRawAsync("DROP INDEX IF EXISTS idx_document_embeddings_vector");
-            await dbIdx.Database.ExecuteSqlRawAsync($"CREATE INDEX idx_document_embeddings_vector ON document_embeddings USING hnsw (embedding vector_cosine_ops) WITH (m={_dashHnswM}, ef_construction={_dashHnswEfConstruction});");
-            Snackbar.Add("Przebudowano HNSW (dashboard)", Severity.Success);
-            await RefreshStatus();
-        }
-        catch (Exception ex)
-        {
-            Snackbar.Add($"Błąd przebudowy HNSW: {ex.Message}", Severity.Error);
-        }
-    }
 }

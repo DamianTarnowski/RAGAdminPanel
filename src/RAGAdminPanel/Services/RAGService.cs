@@ -419,7 +419,7 @@ public class RAGService : IRAGService
             // 1b. Optional: Graph expansion jeśli zasugerowane
             try
             {
-                if (preSuggestion?.NeedGraphExpansion == true && preSuggestion.Entities.Any())
+                if (_graphDbService.IsConfigured && preSuggestion?.NeedGraphExpansion == true && preSuggestion.Entities.Any())
                 {
                     var hints = preSuggestion.GraphHints ?? new GraphQueryHints();
                     var maxHops = Math.Clamp(hints.MaxHops, 1, 3);
@@ -644,7 +644,7 @@ public class RAGService : IRAGService
             // 1b. Optional graph expansion (based on preSuggestion)
             try
             {
-                if (preSuggestion?.NeedGraphExpansion == true && preSuggestion.Entities.Any())
+                if (_graphDbService.IsConfigured && preSuggestion?.NeedGraphExpansion == true && preSuggestion.Entities.Any())
                 {
                     var hints = preSuggestion.GraphHints ?? new GraphQueryHints();
                     var maxHops = Math.Clamp(hints.MaxHops, 1, 3);
@@ -653,11 +653,7 @@ public class RAGService : IRAGService
                     var graphFacts = new List<SearchResultItem>();
                     foreach (var entity in preSuggestion.Entities.Take(3))
                     {
-                        var cypher = $@"
-MATCH (e:Entity {{Name: $name}})
-OPTIONAL MATCH (e)-[:RELATED_TO*1..{maxHops}]-(e2:Entity)
-WITH e, collect(distinct e2.Name)[..{limit}] AS related
-RETURN e.Name AS name, related";
+                        var cypher = GraphQueryTemplates.BuildRelatedEntitiesCypher(maxHops, limit);
 
                         var parameters = new Dictionary<string, object> { ["name"] = entity };
                         var graphResult = await _graphDbService.ExecuteCypherQueryAsync(cypher, parameters, combinedCts.Token);
@@ -823,40 +819,7 @@ RETURN e.Name AS name, related";
             result.EmbeddingsGenerated = processingResult.Document.Chunks.Count(chunk => chunk.Embedding is { Length: > 0 });
 
             // 3b. Update graph database (document + chunks)
-            try
-            {
-                await _graphDbService.AddDocumentNodeAsync(processingResult.Document, cancellationToken);
-                foreach (var chunk in processingResult.Document.Chunks)
-                {
-                    await _graphDbService.AddChunkNodeAsync(
-                        chunk.Id.ToString(),
-                        processingResult.Document.Id.ToString(),
-                        chunk.Content,
-                        chunk.Metadata,
-                        cancellationToken);
-                }
-                // 3c. Auto-link relacji przez LLM (opcjonalnie)
-                if (options.Metadata.TryGetValue("autoGraphLink", out var autoLinkObj)
-                    && autoLinkObj is bool autoLinkEnabled
-                    && autoLinkEnabled)
-                {
-                    _ = Task.Run(async () =>
-                    {
-                        try
-                        {
-                            await AutoLinkDocumentInGraphAsync(processingResult.Document.Id, 0.6, cancellationToken);
-                        }
-                        catch (Exception ex)
-                        {
-                            _logger.LogWarning(ex, "Automatyczne linkowanie grafu nie powiodło się dla dokumentu {DocumentId}", processingResult.Document.Id);
-                        }
-                    }, cancellationToken);
-                }
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Graf: nie udało się zaktualizować grafu dla dokumentu {DocumentId}", processingResult.Document.Id);
-            }
+            await IndexGraphAsync(processingResult.Document, options, cancellationToken);
 
             // 4. Extract insights if requested
             if (options.ExtractInsights)
@@ -981,39 +944,7 @@ RETURN e.Name AS name, related";
             }
 
             // Graph update for text ingestion
-            try
-            {
-                await _graphDbService.AddDocumentNodeAsync(processingResult.Document, cancellationToken);
-                foreach (var chunk in processingResult.Document.Chunks)
-                {
-                    await _graphDbService.AddChunkNodeAsync(
-                        chunk.Id.ToString(),
-                        processingResult.Document.Id.ToString(),
-                        chunk.Content,
-                        chunk.Metadata,
-                        cancellationToken);
-                }
-                if (options.Metadata.TryGetValue("autoGraphLink", out var autoLinkObj)
-                    && autoLinkObj is bool autoLinkEnabled
-                    && autoLinkEnabled)
-                {
-                    _ = Task.Run(async () =>
-                    {
-                        try
-                        {
-                            await AutoLinkDocumentInGraphAsync(processingResult.Document.Id, 0.6, cancellationToken);
-                        }
-                        catch (Exception ex)
-                        {
-                            _logger.LogWarning(ex, "Automatyczne linkowanie grafu nie powiodło się (text) dla dokumentu {DocumentId}", processingResult.Document.Id);
-                        }
-                    }, cancellationToken);
-                }
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Graf: nie udało się zaktualizować grafu (text) dla dokumentu {DocumentId}", processingResult.Document.Id);
-            }
+            await IndexGraphAsync(processingResult.Document, options, cancellationToken);
 
             stopwatch.Stop();
             result.ProcessingTime = stopwatch.Elapsed;
@@ -1090,8 +1021,31 @@ RETURN e.Name AS name, related";
         };
     }
 
+    private async Task IndexGraphAsync(Document document, DocumentIngestionOptions options, CancellationToken cancellationToken)
+    {
+        if (!_graphDbService.IsConfigured) return;
+
+        try
+        {
+            if (!await _graphDbService.BuildKnowledgeGraphAsync([document], cancellationToken))
+            {
+                _logger.LogWarning("Pominięto graf dla dokumentu {DocumentId}", document.Id);
+                return;
+            }
+            // Keep the scoped services alive until a requested link operation finishes.
+            if (options.Metadata.TryGetValue("autoGraphLink", out var enabled) && enabled is true)
+                await AutoLinkDocumentInGraphAsync(document.Id, 0.6, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogWarning(ex, "Nie udało się dodać dokumentu {DocumentId} do grafu", document.Id);
+        }
+    }
+
     public async Task<int> AutoLinkDocumentInGraphAsync(Guid documentId, double minConfidence = 0.6, CancellationToken cancellationToken = default)
     {
+        if (!_graphDbService.IsConfigured) return 0;
+
         var document = await _vectorStore.GetDocumentAsync(documentId, includeEmbeddings: false, cancellationToken);
         if (document is null || document.Chunks.Count < 2)
         {
@@ -1124,7 +1078,8 @@ RETURN e.Name AS name, related";
         try
         {
             // Spróbuj też usunąć z grafu (best‑effort)
-            await _graphDbService.DeleteDocumentAsync(documentId.ToString(), cancellationToken);
+            if (_graphDbService.IsConfigured)
+                await _graphDbService.DeleteDocumentAsync(documentId.ToString(), cancellationToken);
         }
         catch { }
         return ok;

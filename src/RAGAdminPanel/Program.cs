@@ -31,7 +31,13 @@ builder.Services.Configure<RAGConfiguration>(
     builder.Configuration.GetSection(RAGConfiguration.SectionName));
 
 // PostgreSQL Database with pgvector
-var ragConfig = builder.Configuration.GetSection(RAGConfiguration.SectionName).Get<RAGConfiguration>()!;
+var ragConfig = builder.Configuration.GetSection(RAGConfiguration.SectionName).Get<RAGConfiguration>() ?? new();
+if (ragConfig.StorageConfigurationError() is { } problem)
+{
+    Console.Error.WriteLine(problem);
+    Environment.ExitCode = 2;
+    return;
+}
 
 // Prefer pooled factory to avoid long-lived DbContext in Blazor Server and reduce allocation costs
 builder.Services.AddPooledDbContextFactory<RAGDbContext>(options =>
@@ -51,6 +57,7 @@ builder.Services.AddScoped<ITextChunkingService, TextChunkingService>();
 builder.Services.AddScoped<IVectorStoreService, VectorStoreService>();
 builder.Services.AddScoped<ISemanticSearchService, SemanticSearchService>();
 builder.Services.AddScoped<ILLMService, LLMService>();
+builder.Services.AddSingleton<GraphConnection>();
 builder.Services.AddScoped<IGraphDatabaseService, Neo4jGraphDatabaseService>();
 // Resolver embeddingów (pozwala wybierać provider per-ingestion w przyszłości)
 builder.Services.AddScoped<IEmbeddingServiceResolver, EmbeddingServiceResolver>();
@@ -242,51 +249,12 @@ app.MapRazorComponents<App>()
 
 app.MapHub<RAGAdminPanel.Services.ChatHub>("/hubs/chat");
 
-// Ensure database is up to date and pgvector extension exists
-using (var scope = app.Services.CreateScope())
+if (await PanelDatabase.PrepareAsync(app.Services, ragConfig.PostgreSQL, app.Logger) is { } problemStartingDatabase)
 {
-    var factory = scope.ServiceProvider.GetRequiredService<IDbContextFactory<RAGDbContext>>();
-    await using var db = await factory.CreateDbContextAsync();
-    db.TenantId = RAGAdminPanel.Services.TenantProvider.DefaultTenant;
-    var cfg = scope.ServiceProvider.GetRequiredService<Microsoft.Extensions.Options.IOptions<RAGConfiguration>>().Value;
-    try
-    {
-        db.Database.Migrate();
-        try
-        {
-            db.Database.ExecuteSqlRaw("CREATE EXTENSION IF NOT EXISTS vector");
-        }
-        catch { /* brak uprawnień lub już istnieje */ }
-
-        try
-        {
-            // Upewnij się, że indeks HNSW istnieje, z parametrami z konfiguracji
-            var m = Math.Max(4, cfg.PostgreSQL.HnswM);
-            var efc = Math.Max(8, cfg.PostgreSQL.HnswEfConstruction);
-            var createIndexSql = $"CREATE INDEX IF NOT EXISTS idx_document_embeddings_vector ON document_embeddings USING hnsw (embedding vector_cosine_ops) WITH (m={m}, ef_construction={efc});";
-            db.Database.ExecuteSqlRaw(createIndexSql);
-        }
-        catch { /* indeks może istnieć/złe uprawnienia – ignoruj na starcie */ }
-
-        // Seed default tenant jeśli brak
-        try
-        {
-            if (!db.Tenants.Any())
-            {
-                db.Tenants.Add(new RAGAdminPanel.Data.Entities.TenantEntity
-                {
-                    Id = RAGAdminPanel.Services.TenantProvider.DefaultTenant,
-                    Name = "Default"
-                });
-                db.SaveChanges();
-            }
-        }
-        catch { }
-    }
-    catch
-    {
-        // Ignoruj na starcie; użytkownik może skonfigurować DB później
-    }
+    Console.Error.WriteLine(problemStartingDatabase);
+    Environment.ExitCode = 2;
+    await app.DisposeAsync();
+    return;
 }
 
 app.Run();

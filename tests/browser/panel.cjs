@@ -51,7 +51,7 @@ async function scenario(browser) {
         issues.push(...audit.violations.map(v => [label, width, v.id, v.nodes.map(n => [n.target, n.failureSummary])]))
         if (overflow > 0) issues.push([label, width, 'overflow', overflow])
         console.log('verified view', label, width, overflow, codes.join(','))
-        if (shots) await page.screenshot({path: path.join(shots, tag + '-' + label + '-' + width + '.png'),
+        if (shots && !label.startsWith('settings-')) await page.screenshot({path: path.join(shots, tag + '-' + label + '-' + width + '.png'),
             fullPage: true, animations: 'disabled'})
     }
 
@@ -139,10 +139,58 @@ async function scenario(browser) {
         await button('Pobierz wyniki JSON').waitFor({ state: 'detached' })
         await select.selectOption(tenant)
         await button('Pobierz wyniki JSON').waitFor()
+        // Use the same disposable tenant. No model or connection test is invoked.
+        await page.setViewportSize({ width: 1440, height: 980 })
+        await link('Graf wiedzy')
+        await heading('Neo4j jest wyłączony')
+        const summary = page.locator('.graph-setup summary')
+        await summary.focus()
+        await page.keyboard.press('Enter')
+        await page.locator('.graph-setup details[open]').waitFor()
+        assert.equal(await page.locator('.graph-setup dt').count(), 3)
+        await inspect('graph-setup', 320)
+        await page.locator('.graph-setup a[href^="/settings"]').click()
+        await heading('Ustawienia RAG')
+        const sections = page.getByRole('navigation', { name: 'Sekcje ustawień' })
+        for (const [label, name] of [
+            ['Baza danych', 'baza'], ['Czat', 'czat'], ['Wektory', 'wektory'], ['Ranking', 'ranking']
+        ]) {
+            const item = sections.getByRole('link', { name: label, exact: true })
+            if (name !== 'baza') {
+                await item.focus()
+                await page.keyboard.press('Enter')
+            }
+            await page.getByRole('region', { name: label, exact: true }).waitFor()
+            assert.equal(await item.getAttribute('aria-current'), 'page')
+            await inspect('settings-' + name, 320)
+            await inspect('settings-' + name, 1440)
+        }
+
+        const slider = page.getByRole('slider', { name: /Waga podobieństwa/ })
+        assert.equal(Number(await slider.inputValue()), 0.7)
+        await slider.press('ArrowLeft')
+        await page.getByText('65%', { exact: true }).waitFor()
+        await page.goBack()
+        await page.getByRole('region', { name: 'Wektory' }).waitFor()
+        await page.goForward()
+        await page.getByText('65%', { exact: true }).waitFor()
+        assert.equal(await select.inputValue(), tenant)
+        await click('Zapisz ustawienia')
+        await page.getByText('Zapisano ustawienia organizacji.', { exact: true }).waitFor()
+        const edited = await page.locator('main').elementHandle()
+        await select.selectOption(previous)
+        await edited.waitForElementState('hidden')
+        const other = await page.locator('main').elementHandle()
+        assert.equal(await select.inputValue(), previous)
+        await select.selectOption(tenant)
+        await other.waitForElementState('hidden')
+        await page.getByText('65%', { exact: true }).waitFor()
+        assert.equal(Number(await slider.inputValue()), 0.65)
+
         assert.deepEqual(errors, [])
         assert.deepEqual(external, [])
         assert.deepEqual(issues.map(item => item.slice(0, 3)), [])
-        console.log('verified', engine, 'library, comparison, quotation, four questions and exported retrieval report')
+        console.log('verified', engine, 'library, comparison, quotation, four questions, export and saved preferences')
     } finally {
         await fs.writeFile(path.join(out, 'audit.json'), JSON.stringify({issues, errors, external: external.length}))
         await context.close()

@@ -13,8 +13,9 @@ public static class GraphQueryTemplates
         var lim = Math.Clamp(limit, 5, 30);
         // Używamy podwójnych klamerek dla interpolacji stringów w miejscu wywołania (C# $@)
         // oraz parametrów Cypher dla wartości tekstowych.
-        var cypher = $@"MATCH (e:Entity {{Name: $name}})
-OPTIONAL MATCH (e)-[:RELATED_TO*1..{hops}]-(e2:Entity)
+        var cypher = $@"MATCH (e:Entity {{Name: $name, tenantId: $tenantId}})
+OPTIONAL MATCH path = (e)-[:RELATED_TO*1..{hops}]-(e2:Entity)
+WHERE all(n IN nodes(path) WHERE n.tenantId = $tenantId)
 WITH e, collect(distinct e2.Name) AS related
 RETURN e.Name AS name, related[0..{lim}] AS related";
         return cypher;

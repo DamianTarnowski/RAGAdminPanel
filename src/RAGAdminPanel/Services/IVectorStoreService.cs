@@ -42,6 +42,9 @@ public interface IVectorStoreService
     /// <param name="cancellationToken">Token anulowania</param>
     /// <returns>Lista dokumentów</returns>
     Task<List<Models.Document>> GetDocumentsAsync(int skip = 0, int take = 100, CancellationToken cancellationToken = default);
+
+    /// <summary>Load recent documents and their original chunks without downloading embedding vectors.</summary>
+    Task<List<Models.Document>> GetDocumentsForGraphAsync(int take, CancellationToken cancellationToken = default);
     
     /// <summary>
     /// Usuwa dokument z bazy danych

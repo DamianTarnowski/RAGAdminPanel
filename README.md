@@ -45,4 +45,10 @@ Hit@5, MRR@10 and Recall@10 each equal **0.75** for this example. This checks ho
 
 The administration panel and the in-depth guides are in Polish. It uses Blazor Interactive Server, MudBlazor, EF Core and PostgreSQL with pgvector. The local ONNX encoder can index a note without a chat provider. The full panel stores content on the server. Use the standalone demo above for browser-only processing.
 
+## See what was indexed
+
+[The local server profile](docs/CONFIGURATION.md) needs an explicit PostgreSQL connection. Use the `demo` launch profile for local vectors and semantic ranking. The [optional Neo4j view](docs/GRAPH.md) reuses the saved passage IDs. In this example, the same 200 units of text appear in both passages of the river log.
+
+[![Three documents, four passages and four links. Two green bars mark overlapping ranges in a river log.](docs/images/graph.png)](docs/GRAPH.md)
+
 [Start the panel](docs/START.md) · [Read the architecture notes](docs/SOURCE_RANGES.md) · [Run the tests](docs/TESTS.md)

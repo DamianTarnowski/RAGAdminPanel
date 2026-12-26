@@ -45,4 +45,10 @@ W tym przykładzie Hit@5, MRR@10 i Recall@10 wynoszą po **0,75**. To próba pop
 
 Panel administracyjny działa w trybie Blazor Interactive Server z MudBlazor, EF Core i PostgreSQL z pgvector. Lokalny model ONNX pozwala obliczyć wektory bez dostawcy czatu. Panel zapisuje dokumenty na serwerze. Jeśli tekst ma pozostać w przeglądarce, skorzystaj z narzędzia opisanego na początku.
 
+## Zobacz, co trafiło do grafu
+
+[Profil lokalny](docs/CONFIGURATION.md) wymaga podania połączenia z PostgreSQL. Do pracy z lokalnymi wektorami wybierz `demo`. [Opcjonalny graf Neo4j](docs/GRAPH.md) korzysta z zapisanych identyfikatorów fragmentów. W dzienniku znad rzeki oba fragmenty obejmują wspólne 200 jednostek tekstu.
+
+[![Trzy dokumenty, cztery fragmenty i cztery relacje. Zielone paski pokazują część wspólną fragmentów dziennika.](docs/images/graph.png)](docs/GRAPH.md)
+
 [Uruchom panel](docs/START.md) · [Zobacz architekturę](docs/SOURCE_RANGES.md) · [Powtórz testy](docs/TESTS.md)

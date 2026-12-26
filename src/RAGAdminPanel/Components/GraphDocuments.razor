@@ -1,0 +1,130 @@
+<section class="ra-card graph-documents" aria-labelledby="graph-documents-title">
+    <div class="ra-line">
+        <h2 id="graph-documents-title">Dokumenty i fragmenty</h2>
+        @if (Sources.Count > 0)
+        {
+            <span class="graph-limit">Najnowsze dokumenty (@Sources.Count)</span>
+        }
+    </div>
+
+    @if (Sources.Count == 0)
+    {
+        <p>Graf tej organizacji jest pusty. Wybierz import, aby dodać dokumenty z biblioteki.</p>
+    }
+    else
+    {
+        <div class="graph-split">
+            <section aria-label="Dokumenty w grafie" class="graph-list">
+                <label for="graph-title">Szukaj w tytułach</label>
+                <input type="search" id="graph-title" placeholder="Wpisz fragment tytułu"
+                       @bind="_filter" @bind:event="oninput" @bind:after="SelectFirstMatch" />
+                <div class="graph-choices">
+                    @foreach (var item in Filtered)
+                    {
+                        <button class="graph-choice" type="button" @key="item.Id"
+                                aria-pressed="@(Active?.Id == item.Id ? "true" : "false")"
+                                aria-controls="graph-branches" @onclick="() => Choose(item.Id)">
+                            <span>@Title(item)</span>
+                            <span class="graph-count"><span class="graph-sr">Liczba fragmentów </span>@item.Count</span>
+                        </button>
+                    }
+                </div>
+            </section>
+
+            <section id="graph-branches" aria-labelledby="graph-source-title">
+                @if (Active is { } source)
+                {
+                    <p class="graph-key">Źródło</p>
+                    <h3 id="graph-source-title" aria-live="polite">@Title(source)</h3>
+                    @if (source.Count == 0)
+                    {
+                        <p>Ten dokument nie ma zapisanych fragmentów.</p>
+                    }
+                    else
+                    {
+                        <ol class="graph-limbs" aria-label="Fragmenty dokumentu">
+                            @foreach (var part in source.Passages.Take(_visible))
+                            {
+                                <li @key="part.Id">
+                                    <div class="graph-limb-meta">
+                                        <strong>@(part.Index is { } n ? $"Fragment {n + 1}" : "Fragment")</strong>
+                                        @if (part.Start is { } start && part.End is { } end && end > start)
+                                        {
+                                            <span title="Pozycje od 1 w jednostkach UTF-16">Pozycje @(start + 1)–@end</span>
+                                        }
+                                    </div>
+                                    @if (source.Units is { } units && units > 0 &&
+                                         part.Start is { } from && part.End is { } to &&
+                                         from >= 0 && to > from && to <= units)
+                                    {
+                                        <svg class="graph-range" viewBox="@($"0 0 {units} 6")"
+                                             preserveAspectRatio="none" aria-hidden="true" focusable="false">
+                                            <rect x="@from" y="0" width="@(to - from)" height="6" />
+                                        </svg>
+                                    }
+                                    <p>@part.Excerpt</p>
+                                </li>
+                            }
+                        </ol>
+                        @if (_visible < source.Passages.Count)
+                        {
+                            <button type="button" class="ra-inline" @onclick="() => _visible += 3">Pokaż kolejne fragmenty</button>
+                        }
+                        @if (source.Count > source.Passages.Count)
+                        {
+                            <p class="ra-note">Podgląd obejmuje pierwszych @source.Passages.Count fragmentów.</p>
+                        }
+                    }
+                    <details class="graph-ids">
+                        <summary>Identyfikatory</summary>
+                        <dl>
+                            <dt>Dokument</dt>
+                            <dd><code>@source.Id</code></dd>
+                            @foreach (var part in source.Passages)
+                            {
+                                <dt>@(part.Index is { } n ? $"Fragment {n + 1}" : "Fragment")</dt>
+                                <dd><code>@part.Id</code></dd>
+                            }
+                        </dl>
+                    </details>
+                }
+                else
+                {
+                    <h3 id="graph-source-title">Brak pasujących tytułów</h3>
+                    <button class="ra-inline" type="button" @onclick="ClearFilter">Wyczyść wyszukiwanie</button>
+                }
+            </section>
+        </div>
+        <p class="ra-note">Wybierz tytuł, aby zobaczyć początki powiązanych fragmentów.
+            Paski pokazują położenie w oryginale. Lista obejmuje do @GraphLibrary.SourceLimit ostatnich dokumentów.</p>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<GraphSource> Sources { get; set; } = [];
+
+    private string _filter = string.Empty;
+    private string? _selected;
+    private int _visible = 3;
+
+    private IEnumerable<GraphSource> Filtered => Sources.Where(source =>
+        Title(source).Contains(_filter.Trim(), StringComparison.OrdinalIgnoreCase));
+    private GraphSource? Active => Filtered.FirstOrDefault(source => source.Id == _selected) ?? Filtered.FirstOrDefault();
+
+    private static string Title(GraphSource source) =>
+        string.IsNullOrWhiteSpace(source.Title) ? "Bez tytułu" : source.Title;
+
+    private void Choose(string? id)
+    {
+        _selected = id;
+        _visible = 3;
+    }
+
+    private void SelectFirstMatch() => Choose(Filtered.FirstOrDefault()?.Id);
+
+    private void ClearFilter()
+    {
+        _filter = string.Empty;
+        SelectFirstMatch();
+    }
+}

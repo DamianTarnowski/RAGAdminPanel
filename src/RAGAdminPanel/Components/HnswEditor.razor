@@ -1,0 +1,70 @@
+@using Microsoft.EntityFrameworkCore
+@using Microsoft.Extensions.Options
+@inject IOptions<RAGConfiguration> Settings
+@inject IDbContextFactory<RAGDbContext> Factory
+@inject ITenantProvider Tenant
+@inject ILogger<HnswEditor> Logger
+
+<div class="ra-index-fields">
+    <MudNumericField @bind-Value="_m" Label="Liczba połączeń (m)" Variant="Variant.Outlined"
+                     Disabled="@Blocked" Min="2" Max="100" Immediate="true" />
+    <MudNumericField @bind-Value="_candidates" Label="ef_construction" Variant="Variant.Outlined"
+                     Disabled="@Blocked" Min="4" Max="1000" Immediate="true" />
+</div>
+<p class="ra-note">Indeks obejmuje dokumenty wszystkich organizacji w tej bazie.
+    Przebudowa wymaga miejsca na drugi indeks i wstrzymuje odczyty oraz zapisy tabeli wektorów.
+    Domyślna wartość <code>ef_search</code> wynosi @Settings.Value.PostgreSQL.HnswEfSearch.</p>
+@if (HnswIndex.Plan(_m, _candidates) is HnswRefusal refusal)
+{
+    <p class="ra-notice error" role="status">@refusal.Reason</p>
+}
+<button type="button" class="ra-btn" @onclick="RebuildAsync"
+        disabled="@(Blocked || HnswIndex.Plan(_m, _candidates) is HnswRefusal)">
+    @(_building ? "Trwa przebudowa…" : "Przebuduj indeks HNSW")
+</button>
+@if (_message is not null)
+{
+    <p class="ra-note" role="status">@_message</p>
+}
+
+@code {
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public EventCallback OnRebuilt { get; set; }
+    private int _m, _candidates;
+    private bool _building;
+    private bool Blocked => Disabled || _building;
+    private string? _message;
+
+    protected override void OnInitialized()
+    {
+        _m = Settings.Value.PostgreSQL.HnswM;
+        _candidates = Settings.Value.PostgreSQL.HnswEfConstruction;
+    }
+
+    private async Task RebuildAsync()
+    {
+        if (Blocked || HnswIndex.Plan(_m, _candidates) is not HnswBuild build) return;
+        _building = true;
+        _message = null;
+        try
+        {
+            await using var db = await Factory.CreateTenantDbContextAsync(Tenant);
+            await HnswIndex.RebuildAsync(db, build);
+            _message = $"Przebudowano indeks dla m = {build.Neighbors} i ef_construction = {build.Candidates}.";
+        }
+        catch (Npgsql.PostgresException ex) when (ex.SqlState == Npgsql.PostgresErrorCodes.LockNotAvailable)
+        {
+            _message = "Tabela jest w użyciu. Spróbuj ponownie w oknie serwisowym.";
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning("Nie udało się potwierdzić przebudowy indeksu HNSW. {ErrorType}", ex.GetType().Name);
+            _message = "Nie udało się potwierdzić przebudowy. Sprawdź stan indeksu w diagnostyce.";
+        }
+        finally
+        {
+            _building = false;
+        }
+        await OnRebuilt.InvokeAsync();
+    }
+}

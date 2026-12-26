@@ -129,6 +129,46 @@ public class VectorStoreService : IVectorStoreService
         return docs;
     }
 
+    public async Task<List<Models.Document>> GetDocumentsForGraphAsync(int take, CancellationToken cancellationToken = default)
+    {
+        if (take <= 0) return [];
+        await using var db = await _dbFactory.CreateTenantDbContextAsync(_tenantProvider, cancellationToken);
+        var strategy = db.Database.CreateExecutionStrategy();
+        return await strategy.ExecuteAsync(ReadSnapshotAsync, cancellationToken);
+
+        async Task<List<Models.Document>> ReadSnapshotAsync(CancellationToken ct)
+        {
+            // Read the document once and project only the persisted text and
+            // source ranges for each chunk. Vectors stay in PostgreSQL.
+            await using var snapshot = db.Database.IsNpgsql()
+                ? await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct)
+                : null;
+            var rows = await db.Documents.AsNoTracking().AsSplitQuery()
+                .OrderByDescending(d => d.CreatedAt).ThenBy(d => d.Id)
+                .Take(take)
+                .Select(d => new
+                {
+                    Source = d,
+                    Parts = d.Embeddings.OrderBy(p => p.ChunkIndex).ThenBy(p => p.Id)
+                        .Select(p => new DocumentEmbeddingEntity
+                        {
+                            Id = p.Id, DocumentId = p.DocumentId, ChunkIndex = p.ChunkIndex,
+                            Content = p.Content, StartPosition = p.StartPosition, EndPosition = p.EndPosition,
+                            ChunkMetadataJson = p.ChunkMetadataJson, CreatedAt = p.CreatedAt,
+                            EmbeddingModel = p.EmbeddingModel
+                        }).ToList()
+                }).ToListAsync(ct);
+            if (snapshot is not null) await snapshot.CommitAsync(ct);
+
+            return rows.Select(row =>
+            {
+                var document = MapToDocument(row.Source);
+                document.Chunks = [.. row.Parts.Select(MapToTextChunk)];
+                return document;
+            }).ToList();
+        }
+    }
+
     public async Task<bool> DeleteDocumentAsync(Guid documentId, CancellationToken cancellationToken = default)
     {
         // Usuń embeddingi (cascade powinno zadziałać, ale zachowujemy jawność i logi)

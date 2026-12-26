@@ -3,115 +3,96 @@
 @using System.Text.Json
 @inject IGraphDatabaseService GraphService
 @inject IRAGService RAG
+@inject IVectorStoreService VectorStore
 @inject ILogger<Graph> Logger
 @inject ISnackbar Snackbar
+@inject ITenantProvider Tenant
+@implements IDisposable
 
 <PageTitle>Graf wiedzy</PageTitle>
 
-<MudText Typo="Typo.h3" GutterBottom="true">
-    <MudIcon Icon="@Icons.Material.Filled.AccountTree" /> Graf Wiedzy
-</MudText>
-<MudText Typo="Typo.subtitle1" Class="mb-4">
-    Wizualizacja i zarządzanie grafem wiedzy w bazie Neo4j
-</MudText>
+<div class="ra-heading">
+    <div>
+        <p class="ra-kicker">Dokumenty i relacje</p>
+        <h1>Graf wiedzy</h1>
+        <p>Sprawdź, co łączy dokumenty i ich fragmenty.</p>
+    </div>
+</div>
 
-<MudPaper Class="pa-4">
-    <MudGrid>
-        <MudItem xs="12" md="4">
-            <MudPaper Class="pa-4" Elevation="4">
-                <MudText Typo="Typo.h6" GutterBottom="true">
-                    <MudIcon Icon="@Icons.Material.Filled.Search" /> Eksploracja Grafu
-                </MudText>
-                
-                <MudTextField @bind-Value="_cypherQuery"
-                             
-                             Immediate="true"
-                             Label="Zapytanie Cypher" 
-                             Variant="Variant.Outlined" 
-                             Lines="4"
-                             FullWidth="true"
-                             Class="mb-3"
-                             Placeholder="MATCH (n) RETURN n LIMIT 10" />
-                
-                <MudButton Variant="Variant.Filled" 
-                          Color="Color.Primary" 
-                          StartIcon="@Icons.Material.Filled.PlayArrow"
-                          OnClick="ExecuteCypherQuery"
-                          FullWidth="true">
-                    @if (_isExecutingQuery)
-                    {
-                        <MudProgressCircular Size="Size.Small" Indeterminate="true" Class="mr-2" />
-                        <MudText>Wykonywanie...</MudText>
-                    }
-                    else
-                    {
-                        <MudText>Wykonaj zapytanie</MudText>
-                    }
-                </MudButton>
-            </MudPaper>
-        </MudItem>
-        
-        <!-- prawa kolumna istniejąca -->
-        
-    </MudGrid>
-</MudPaper>
-
-@if (_queryResults.Any())
+@if (!GraphService.IsConfigured)
 {
-    <MudPaper Class="pa-4 mt-4" Elevation="4">
-        <MudText Typo="Typo.h6" GutterBottom="true">
-            <MudIcon Icon="@Icons.Material.Filled.TableChart" /> Wyniki zapytania
-        </MudText>
-        
-        <MudDataGrid T="GraphNode" Items="@_queryResults" Filterable="true" SortMode="@SortMode.Multiple">
-            <Columns>
-                <PropertyColumn Property="x => x.Label" Title="Etykieta" />
-                <PropertyColumn Property="x => x.Type" Title="Typ" />
-                <PropertyColumn Property="x => x.Properties" Title="Właściwości">
-                    <CellTemplate>
-                        <MudText Typo="Typo.body2">
-                            @string.Join(", ", context.Item.Properties.Take(3).Select(p => $"{p.Key}: {p.Value}"))
-                            @if (context.Item.Properties.Count > 3)
-                            {
-                                <text>...</text>
-                            }
-                        </MudText>
-                    </CellTemplate>
-                </PropertyColumn>
-                <PropertyColumn Property="x => x.Relationships" Title="Relacje" />
-                <TemplateColumn>
-                    <CellTemplate>
-                        <MudStack Row>
-                            <MudIconButton Icon="@Icons.Material.Filled.Visibility"
-                                          Size="Size.Small" 
-                                          Color="Color.Primary"
-                                          OnClick="() => ViewNodeDetails(context.Item)" />
-                            <MudIconButton Icon="@Icons.Material.Filled.Edit"
-                                          Size="Size.Small" 
-                                          Color="Color.Secondary"
-                                          OnClick="() => EditNode(context.Item)" />
-                        </MudStack>
-                    </CellTemplate>
-                </TemplateColumn>
-            </Columns>
-        </MudDataGrid>
-    </MudPaper>
+    <section aria-labelledby="graph-off-title" class="ra-card graph-setup">
+        <h2 id="graph-off-title">Neo4j jest wyłączony</h2>
+        <p>Możesz już przeglądać dokumenty i wyszukiwać fragmenty w PostgreSQL.
+           Graf uzupełnia wyniki o relacje między dokumentami.</p>
+        <a class="ra-btn" href="/documents">Przeglądaj dokumenty</a>
+        <details>
+            <summary>Jak włączyć graf wiedzy?</summary>
+            <p>Dodaj trzy ustawienia do lokalnej konfiguracji serwera i uruchom panel ponownie.</p>
+            <dl>
+                <dt><code>RAG__GraphDatabase__ConnectionString</code></dt>
+                <dd>Adres serwera Neo4j wraz z protokołem.</dd>
+                <dt><code>RAG__GraphDatabase__Username</code></dt>
+                <dd>Nazwa użytkownika bazy grafowej.</dd>
+                <dt><code>RAG__GraphDatabase__Password</code></dt>
+                <dd>Hasło tego użytkownika.</dd>
+            </dl>
+            <p>Stan konfiguracji znajdziesz w <a href="/settings?sekcja=baza">ustawieniach bazy danych</a>.</p>
+        </details>
+    </section>
 }
+else
+{
+    <section class="ra-card graph-toolbar" aria-labelledby="graph-import-title">
+        <div>
+            <h2 id="graph-import-title">Import z biblioteki</h2>
+            <p>Dodaj do grafu maksymalnie 200 najnowszych dokumentów z wybranej organizacji.
+                Ponowny import aktualizuje zapisy o tych samych identyfikatorach.</p>
+        </div>
+        <div class="ra-actions">
+            <button type="button" class="ra-btn primary" disabled="@Busy" @onclick="BuildGraphFromDocuments">
+                @(_isBuilding ? "Trwa import…" : "Importuj dokumenty i fragmenty")
+            </button>
+            <button type="button" class="ra-btn" disabled="@Busy" @onclick="ReloadGraphAsync">Odśwież</button>
+        </div>
+        @if (_importSummary is not null)
+        {
+            <p role="status" class="ra-notice">@_importSummary</p>
+        }
+    </section>
+    @if (_readError)
+    {
+        <p class="ra-notice error" role="alert">Nie udało się odczytać grafu. Sprawdź połączenie z Neo4j i odśwież widok.</p>
+    }
+    else if (_graphStats is { } stats)
+    {
+        <dl class="ra-summary graph-summary" aria-label="Graf organizacji">
+            <div>
+                <dt>Dokumenty</dt>
+                <dd data-graph="documents">@stats.DocumentNodes</dd>
+                <dd class="ra-caption">Węzły dokumentów</dd>
+            </div>
+            <div>
+                <dt>Fragmenty</dt>
+                <dd data-graph="passages">@stats.ChunkNodes</dd>
+                <dd class="ra-caption">Części tekstu w grafie</dd>
+            </div>
+            <div>
+                <dt>Relacje</dt>
+                <dd data-graph="relationships">@stats.TotalRelationships</dd>
+                <dd class="ra-caption">Połączenia między węzłami</dd>
+            </div>
+        </dl>
+        <RAGAdminPanel.Components.GraphDocuments @key="Tenant.TenantId" Sources="_sources" />
+    }
+    else
+    {
+        <p role="status">Wczytywanie grafu…</p>
+    }
 
-<MudPaper Class="pa-4 mt-4" Elevation="4">
-    <MudText Typo="Typo.h6" GutterBottom="true">
-        <MudIcon Icon="@Icons.Material.Filled.Add" /> Zarządzanie Grafem
-    </MudText>
-    
-    <MudGrid>
-        <MudItem xs="12" class="mb-2">
-            <MudStack Row Spacing="1">
-                <MudButton Variant="Variant.Outlined" Color="Color.Error" StartIcon="@Icons.Material.Filled.Delete" OnClick="ClearGraph">Wyczyść graf</MudButton>
-                <MudButton Variant="Variant.Outlined" Color="Color.Success" StartIcon="@Icons.Material.Filled.AutoGraph" OnClick="BuildGraphFromDocuments">Zbuduj graf z dokumentów</MudButton>
-                <MudButton Variant="Variant.Outlined" Color="Color.Info" StartIcon="@Icons.Material.Filled.Link" OnClick="AutoLinkLatestDocument">Autolink ostatniego dokumentu (LLM)</MudButton>
-                <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.AutoAwesome" OnClick="AutoLinkAllDocuments" Disabled="@_isBatching">@(_isBatching?"Autolink (w toku)...":"Autolink wszystkie dokumenty (LLM)")</MudButton>
-            </MudStack>
-        </MudItem>
+    <details class="graph-options">
+        <summary>Ręczne dodawanie węzłów i relacji</summary>
+        <MudGrid>
         <MudItem xs="12" md="6">
             <MudCard Elevation="2">
                 <MudCardHeader>
@@ -197,17 +178,92 @@
                 </MudCardContent>
             </MudCard>
         </MudItem>
-    </MudGrid>
-</MudPaper>
+        </MudGrid>
+    </details>
+
+    <details class="graph-options">
+        <summary>Łączenie fragmentów przez model</summary>
+        <p>Model analizuje tekst i proponuje relacje. Wywołanie usługi zewnętrznej może wiązać się z opłatą.</p>
+        <div class="ra-actions">
+            <button type="button" class="ra-btn" @onclick="AutoLinkLatestDocument" disabled="@Busy">Ostatni dokument</button>
+            <button type="button" class="ra-btn" @onclick="AutoLinkAllDocuments" disabled="@Busy">
+                @(_isBatching ? "Trwa analiza…" : "Do 500 dokumentów")
+            </button>
+        </div>
+    </details>
+
+    @if (GraphService.ConsoleEnabled)
+    {
+        <details class="graph-options">
+            <summary>Konsola Cypher administratora</summary>
+            <p>Konsola działa na całej bazie z uprawnieniami konta serwera.
+                Parametr <code>$tenantId</code> zawiera identyfikator wybranej organizacji.</p>
+            <label for="cypher-query">Zapytanie Cypher</label>
+            <textarea id="cypher-query" rows="4" spellcheck="false" @bind="_cypherQuery" @bind:event="oninput"></textarea>
+            <button type="button" class="ra-btn primary" @onclick="ExecuteCypherQuery" disabled="@Busy">
+                @(_isExecutingQuery ? "Trwa wykonywanie…" : "Wykonaj zapytanie")
+            </button>
+            @if (_queryResults is { } result)
+            {
+                @if (result.Failed)
+                {
+                    <p class="ra-notice error" role="alert">Nie udało się wykonać zapytania. Sprawdź składnię i połączenie.</p>
+                }
+                else if (result.Records.Count == 0)
+                {
+                    <p role="status">Zapytanie nie zwróciło wierszy.</p>
+                }
+                else
+                {
+                    <p role="status">Liczba wierszy wynosi @result.TotalRecords. Podgląd obejmuje do 100 wierszy.</p>
+                    <div class="graph-table" tabindex="0" role="region" aria-label="Wyniki zapytania">
+                        <table>
+                            <thead><tr>
+                                @foreach (var field in result.Columns)
+                                {
+                                    <th scope="col">@field</th>
+                                }
+                            </tr></thead>
+                            <tbody>
+                                @foreach (var record in result.Records.Take(100))
+                                {
+                                    <tr>
+                                        @foreach (var field in result.Columns)
+                                        {
+                                            <td>@GraphLibrary.Cell(record.GetValueOrDefault(field))</td>
+                                        }
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                }
+            }
+        </details>
+    }
+
+    <details class="graph-options">
+        <summary>Usuwanie danych grafu</summary>
+        <p>Ta operacja usuwa z bazy grafowej węzły i relacje oznaczone identyfikatorem wybranej organizacji.
+            Dokumenty w bibliotece PostgreSQL pozostają na miejscu.</p>
+        <button type="button" class="ra-btn graph-delete" disabled="@Busy" @onclick="ClearGraph">Wyczyść graf organizacji</button>
+    </details>
+}
 
 @code {
-    private string _cypherQuery = "MATCH (n) RETURN n LIMIT 10";
-    private bool _isExecutingQuery = false;
-    private List<GraphNode> _queryResults = new();
-    
-    // Statystyki
-    private GraphStatistics _graphStats = new();
+    private readonly CancellationTokenSource _lifetime = new();
+    private bool _disposed;
+    private bool _reading;
+    private bool _readError;
+    private IReadOnlyList<GraphSource> _sources = [];
+    private RAGAdminPanel.Services.GraphStatistics? _graphStats;
+    private bool Busy => _disposed || _reading || _isBuilding || _isBatching || _isExecutingQuery;
+    private string _cypherQuery = "MATCH (d:Document {tenantId: $tenantId}) RETURN d.title AS title, d.id AS id ORDER BY title LIMIT 30";
+    private bool _isExecutingQuery;
+    private GraphQueryResult? _queryResults;
     private bool _isBatching = false;
+    private bool _isBuilding;
+    private string? _importSummary;
     
     // Dodawanie węzłów
     private string _newNodeLabel = "";
@@ -221,179 +277,64 @@
 
     protected override async Task OnInitializedAsync()
     {
+        if (GraphService.IsConfigured) await ReloadGraphAsync();
+    }
+
+    private long _readVersion;
+
+    private async Task ReloadGraphAsync()
+    {
+        if (_disposed) return;
+        var tenant = Tenant.TenantId;
+        var ct = _lifetime.Token;
+        var version = ++_readVersion;
+        bool IsCurrent() => version == _readVersion && tenant == Tenant.TenantId && !ct.IsCancellationRequested;
+        _reading = true;
         try
         {
-            var ok = await GraphService.TestConnectionAsync();
-            if (!ok)
+            var stats = await GraphService.GetGraphStatisticsAsync(ct);
+            if (!IsCurrent()) return;
+            if (!stats.Loaded)
             {
-                Snackbar.Add("Brak połączenia z Neo4j. Sprawdź ustawienia w appsettings.json.", Severity.Error);
-                Logger.LogWarning("Neo4j connection test failed on init");
+                _readError = true;
                 return;
             }
 
-            await LoadGraphStatistics();
-            await LoadInitialNodes();
+            var sources = await GraphLibrary.ReadAsync(GraphService, ct);
+            if (!IsCurrent()) return;
+            _graphStats = stats;
+            _sources = sources;
+            _readError = false;
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (Exception ex)
         {
-            Logger.LogError(ex, "Błąd inicjalizacji strony Graf");
-            Snackbar.Add($"Błąd inicjalizacji grafu: {ex.Message}", Severity.Error);
+            if (!IsCurrent()) return;
+            Logger.LogWarning(ex, "Nie udało się odczytać grafu organizacji");
+            _readError = true;
+        }
+        finally
+        {
+            if (version == _readVersion) _reading = false;
         }
     }
 
     private async Task ExecuteCypherQuery()
     {
-        if (string.IsNullOrWhiteSpace(_cypherQuery))
-        {
-            Snackbar.Add("Wpisz zapytanie Cypher.", Severity.Warning);
-            return;
-        }
-
+        if (Busy || !GraphService.ConsoleEnabled || string.IsNullOrWhiteSpace(_cypherQuery)) return;
+        var ct = _lifetime.Token;
+        var tenant = Tenant.TenantId;
         _isExecutingQuery = true;
         try
         {
-            var ok = await GraphService.TestConnectionAsync();
-            if (!ok)
-            {
-                Snackbar.Add("Brak połączenia z Neo4j.", Severity.Error);
-                return;
-            }
-
-            var result = await GraphService.ExecuteCypherQueryAsync(_cypherQuery);
-            Logger.LogInformation("Cypher executed. Columns: {Columns}; Records: {Count}", string.Join(",", result.Columns), result.TotalRecords);
-
-            if (result.TotalRecords == 0)
-            {
-                Snackbar.Add("Zapytanie nie zwróciło wyników.", Severity.Info);
-            }
-
-            _queryResults = result.Records.Select((rec, idx) => new GraphNode
-            {
-                Id = rec.TryGetValue("id", out var id) ? id?.ToString() ?? idx.ToString() : idx.ToString(),
-                Label = rec.TryGetValue("labels", out var label) ? label?.ToString() ?? "Node" : "Node",
-                Type = rec.TryGetValue("labels", out var type) ? type?.ToString() ?? "Node" : "Node",
-                Properties = rec.ToDictionary(k => k.Key, v => v.Value?.ToString() ?? string.Empty),
-                Relationships = 0
-            }).ToList();
+            var rows = await GraphService.ExecuteCypherQueryAsync(_cypherQuery, cancellationToken: ct);
+            if (!ct.IsCancellationRequested && Tenant.TenantId == tenant) _queryResults = rows;
         }
-        catch (Exception ex)
-        {
-            Logger.LogError(ex, "Błąd podczas ExecuteCypherQuery");
-            Snackbar.Add($"Błąd wykonywania zapytania: {ex.Message}", Severity.Error);
-            _queryResults.Clear();
-        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         finally
         {
             _isExecutingQuery = false;
         }
-    }
-
-    private void SetPredefinedQuery(string query)
-    {
-        _cypherQuery = query;
-    }
-
-    private void GetAllNodesQuery()
-    {
-        _cypherQuery = "MATCH (n) RETURN n LIMIT 20";
-    }
-
-    private void GetDocumentConceptsQuery()
-    {
-        _cypherQuery = "MATCH (d:Document)-[r]->(c:Concept) RETURN d, r, c LIMIT 10";
-    }
-
-    private void GetConceptRelationsQuery()
-    {
-        _cypherQuery = "MATCH (c:Concept)-[r:RELATED_TO]->(c2:Concept) RETURN c, r, c2";
-    }
-
-    private void GetNodeStatsQuery()
-    {
-        _cypherQuery = "MATCH (n) RETURN labels(n) as NodeType, count(n) as NodeCount";
-    }
-
-    private async Task LoadGraphStatistics()
-    {
-        try
-        {
-            var stats = await GraphService.GetGraphStatisticsAsync();
-            _graphStats.TotalNodes = stats.TotalNodes;
-            _graphStats.TotalRelationships = stats.TotalRelationships;
-            _graphStats.NodeTypes = stats.NodeTypeCount.Count;
-            _graphStats.RelationshipTypes = stats.RelationshipTypeCount.Count;
-        }
-        catch (Exception ex)
-        {
-            Logger.LogError(ex, "Błąd podczas pobierania statystyk grafu");
-            Snackbar.Add("Nie udało się pobrać statystyk grafu.", Severity.Warning);
-        }
-    }
-
-    private async Task LoadInitialNodes()
-    {
-        try
-        {
-            var result = await GraphService.ExecuteCypherQueryAsync("MATCH (n) RETURN n LIMIT 10");
-            _queryResults = result.Records.Select((rec, idx) => new GraphNode
-            {
-                Id = rec.TryGetValue("id", out var id) ? id?.ToString() ?? idx.ToString() : idx.ToString(),
-                Label = rec.TryGetValue("labels", out var label) ? label?.ToString() ?? "Node" : "Node",
-                Type = rec.TryGetValue("labels", out var type) ? type?.ToString() ?? "Node" : "Node",
-                Properties = rec.ToDictionary(k => k.Key, v => v.Value?.ToString() ?? string.Empty),
-                Relationships = 0
-            }).ToList();
-        }
-        catch (Exception ex)
-        {
-            Logger.LogError(ex, "Błąd podczas ładowania początkowych węzłów");
-            Snackbar.Add("Nie udało się załadować węzłów startowych.", Severity.Warning);
-        }
-    }
-
-    private List<GraphNode> GenerateMockGraphResults(string query)
-    {
-        var results = new List<GraphNode>();
-        var random = new Random();
-        
-        if (query.ToLower().Contains("document"))
-        {
-            results.AddRange(new[]
-            {
-                new GraphNode { Id = "d1", Label = "API Guide", Type = "Document", Properties = new Dictionary<string, string> { {"format", "PDF"} }, Relationships = random.Next(1, 10) },
-                new GraphNode { Id = "d2", Label = "User Manual", Type = "Document", Properties = new Dictionary<string, string> { {"version", "2.1"} }, Relationships = random.Next(1, 10) }
-            });
-        }
-        
-        if (query.ToLower().Contains("concept"))
-        {
-            results.AddRange(new[]
-            {
-                new GraphNode { Id = "c1", Label = "Machine Learning", Type = "Concept", Properties = new Dictionary<string, string> { {"field", "AI"} }, Relationships = random.Next(1, 15) },
-                new GraphNode { Id = "c2", Label = "Data Processing", Type = "Concept", Properties = new Dictionary<string, string> { {"category", "ETL"} }, Relationships = random.Next(1, 15) }
-            });
-        }
-        
-        // Dodaj kilka podstawowych wyników dla każdego zapytania
-        for (int i = 0; i < random.Next(3, 8); i++)
-        {
-            results.Add(new GraphNode
-            {
-                Id = $"n{i}",
-                Label = $"Node {i + 1}",
-                Type = new[] { "Document", "Concept", "Entity", "Topic" }[random.Next(4)],
-                Properties = new Dictionary<string, string> { {"property", $"value{i}"} },
-                Relationships = random.Next(1, 20)
-            });
-        }
-        
-        return results;
-    }
-
-    private Color GetRandomColor(int index)
-    {
-        var colors = new[] { Color.Primary, Color.Secondary, Color.Tertiary, Color.Success, Color.Info, Color.Warning };
-        return colors[index % colors.Length];
     }
 
     private async Task AddNode()
@@ -428,8 +369,7 @@
             if (ok)
             {
                 Snackbar.Add("Węzeł dodany.", Severity.Success);
-                await LoadGraphStatistics();
-                await LoadInitialNodes();
+                await ReloadGraphAsync();
             }
             else
             {
@@ -457,8 +397,7 @@
             if (ok)
             {
                 Snackbar.Add("Relacja dodana.", Severity.Success);
-                await LoadGraphStatistics();
-                await LoadInitialNodes();
+                await ReloadGraphAsync();
             }
             else
             {
@@ -480,8 +419,9 @@
             if (ok)
             {
                 Snackbar.Add("Wyczyszczono graf.", Severity.Success);
-                await LoadGraphStatistics();
-                _queryResults.Clear();
+                _queryResults = null;
+                _importSummary = null;
+                await ReloadGraphAsync();
             }
             else
             {
@@ -496,25 +436,40 @@
 
     private async Task BuildGraphFromDocuments()
     {
+        if (Busy || !GraphService.IsConfigured) return;
+        var organization = Tenant.TenantId;
+        var ct = _lifetime.Token;
+        _isBuilding = true;
+        _importSummary = null;
         try
         {
-            // Prosty pipeline: pobierz dokumenty z RAG i buduj graf
-            var docs = await RAG.GetDocumentsAsync(0, 200);
-            var ok = await GraphService.BuildKnowledgeGraphAsync(docs);
-            if (ok)
+            var docs = await VectorStore.GetDocumentsForGraphAsync(200, ct);
+            if (ct.IsCancellationRequested || organization != Tenant.TenantId) return;
+            if (docs.Count == 0)
             {
-                Snackbar.Add($"Zbudowano graf z {docs.Count} dokumentów.", Severity.Success);
-                await LoadGraphStatistics();
-                await LoadInitialNodes();
+                _importSummary = "Brak dokumentów do importu w tej organizacji.";
+                return;
             }
-            else
-            {
-                Snackbar.Add("Nie udało się zbudować grafu.", Severity.Error);
-            }
+
+            var ok = await GraphService.BuildKnowledgeGraphAsync(docs, ct);
+            if (ct.IsCancellationRequested || organization != Tenant.TenantId) return;
+            _importSummary = ok
+                ? $"Import zakończony. Dokumenty ({docs.Count}) i fragmenty ({docs.Sum(doc => doc.Chunks.Count)}) są w grafie."
+                : "Import przerwany. Możesz powtórzyć go dla tych samych dokumentów.";
+            if (ok && docs.Count == 200)
+                _importSummary += " Osiągnięto limit 200 najnowszych dokumentów.";
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (Exception ex)
         {
-            Snackbar.Add($"Błąd budowy grafu: {ex.Message}", Severity.Error);
+            if (ct.IsCancellationRequested || organization != Tenant.TenantId) return;
+            Logger.LogWarning(ex, "Nie udało się dokończyć importu grafu");
+            _importSummary = "Nie udało się ukończyć importu. Sprawdź połączenie z obiema bazami.";
+        }
+        finally
+        {
+            _isBuilding = false;
+            if (!ct.IsCancellationRequested && Tenant.TenantId == organization) await ReloadGraphAsync();
         }
     }
 
@@ -531,25 +486,12 @@
             var doc = docs[0];
             var created = await RAG.AutoLinkDocumentInGraphAsync(doc.Id, 0.6);
             Snackbar.Add($"Autolink LLM: dodano {created} relacji dla '{doc.Title}'.", created > 0 ? Severity.Success : Severity.Info);
-            await LoadGraphStatistics();
-            await LoadInitialNodes();
+                await ReloadGraphAsync();
         }
         catch (Exception ex)
         {
             Snackbar.Add($"Błąd autolinkowania: {ex.Message}", Severity.Error);
         }
-    }
-
-    private void SelectNode(GraphNode node)
-    {
-        Snackbar.Add($"Wybrano węzeł: {node.Label} ({node.Type})", Severity.Info);
-    }
-
-    private async Task ViewNodeDetails(GraphNode node)
-    {
-        var json = JsonSerializer.Serialize(node.Properties);
-        Snackbar.Add($"Szczegóły: {json}", Severity.Info);
-        await Task.CompletedTask;
     }
 
     private async Task AutoLinkAllDocuments()
@@ -566,8 +508,7 @@
                 totalCreated += created;
             }
             Snackbar.Add($"Autolink wszystkich: dodano {totalCreated} relacji.", Severity.Success);
-            await LoadGraphStatistics();
-            await LoadInitialNodes();
+                await ReloadGraphAsync();
         }
         catch (Exception ex)
         {
@@ -579,36 +520,12 @@
         }
     }
 
-    private async Task EditNode(GraphNode node)
+    public void Dispose()
     {
-        // Prosty przykład: dopisz właściwość "updatedAt"
-        try
-        {
-            node.Properties["updatedAt"] = DateTime.UtcNow.ToString("O");
-            Snackbar.Add("Zaktualizowano (local) właściwości węzła.", Severity.Success);
-            await Task.CompletedTask;
-        }
-        catch (Exception ex)
-        {
-            Snackbar.Add($"Błąd edycji: {ex.Message}", Severity.Error);
-        }
-    }
-
-    public class GraphNode
-    {
-        public string Id { get; set; } = "";
-        public string Label { get; set; } = "";
-        public string Type { get; set; } = "";
-        public Dictionary<string, string> Properties { get; set; } = new();
-        public int Relationships { get; set; }
-    }
-
-    public class GraphStatistics
-    {
-        public int TotalNodes { get; set; }
-        public int TotalRelationships { get; set; }
-        public int NodeTypes { get; set; }
-        public int RelationshipTypes { get; set; }
+        if (_disposed) return;
+        _disposed = true;
+        _lifetime.Cancel();
+        _lifetime.Dispose();
     }
 }
 

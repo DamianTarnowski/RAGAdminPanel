@@ -7,6 +7,10 @@ namespace RAGAdminPanel.Services;
 /// </summary>
 public interface IGraphDatabaseService
 {
+    /// <summary>Whether this instance has the server settings required to use the graph.</summary>
+    bool IsConfigured { get; }
+    bool ConsoleEnabled { get; }
+
     /// <summary>
     /// Dodaje dokument jako węzeł w grafie
     /// </summary>
@@ -108,6 +112,7 @@ public class GraphQueryResult
     public TimeSpan ExecutionTime { get; set; }
     public int TotalRecords { get; set; }
     public string? Summary { get; set; }
+    public bool Failed { get; init; }
 }
 
 /// <summary>
@@ -128,6 +133,7 @@ public class DocumentRelationship
 /// </summary>
 public class GraphStatistics
 {
+    public bool Loaded { get; set; }
     public int TotalNodes { get; set; }
     public int TotalRelationships { get; set; }
     public int DocumentNodes { get; set; }

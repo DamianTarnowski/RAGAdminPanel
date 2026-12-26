@@ -1,7 +1,6 @@
 using Neo4j.Driver;
 using RAGAdminPanel.Configuration;
 using RAGAdminPanel.Models;
-using Microsoft.Extensions.Options;
 using System.Diagnostics;
 using System.Text.Json;
 
@@ -10,42 +9,35 @@ namespace RAGAdminPanel.Services;
 /// <summary>
 /// Implementacja serwisu bazy grafowej używając Neo4j
 /// </summary>
-public class Neo4jGraphDatabaseService : IGraphDatabaseService, IDisposable
+public sealed class Neo4jGraphDatabaseService : IGraphDatabaseService
 {
-    private readonly IDriver _driver;
-    private readonly GraphDatabaseConfig _config;
+    private readonly GraphConnection _connection;
+    private readonly ITenantProvider _tenant;
     private readonly ILogger<Neo4jGraphDatabaseService> _logger;
+    private readonly IDriver? _driver;
 
-    public Neo4jGraphDatabaseService(
-        IOptionsSnapshot<RAGConfiguration> ragConfig,
+    public bool IsConfigured => _driver is not null;
+    public bool ConsoleEnabled => _connection.EnableAdminConsole;
+
+    public Neo4jGraphDatabaseService(GraphConnection connection, ITenantProvider tenant,
         ILogger<Neo4jGraphDatabaseService> logger)
     {
-        _config = ragConfig.Value.GraphDatabase;
+        _connection = connection;
+        _tenant = tenant;
         _logger = logger;
-
-        try
-        {
-            _driver = GraphDatabase.Driver(_config.ConnectionString, 
-                AuthTokens.Basic(_config.Username, _config.Password));
-            
-            _logger.LogInformation("Połączono z Neo4j: {ConnectionString}", _config.ConnectionString);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Błąd podczas łączenia z Neo4j");
-            throw;
-        }
+        _driver = connection.Driver;
     }
 
     public async Task<bool> AddDocumentNodeAsync(Document document, CancellationToken cancellationToken = default)
     {
+        if (_driver is null) return false;
         try
         {
             var session = _driver.AsyncSession();
             try
             {
                 var query = @"
-                    MERGE (d:Document { id: $id })
+                    MERGE (d:Document {id: $id, tenantId: $tenantId})
                     ON CREATE SET d.title = $title,
                                   d.content = $content,
                                   d.fileType = $fileType,
@@ -61,6 +53,7 @@ public class Neo4jGraphDatabaseService : IGraphDatabaseService, IDisposable
 
                 var parameters = new Dictionary<string, object>
                 {
+                    ["tenantId"] = _tenant.TenantId.ToString(),
                     ["id"] = document.Id.ToString(),
                     ["title"] = document.Title,
                     ["content"] = document.Content,
@@ -91,14 +84,15 @@ public class Neo4jGraphDatabaseService : IGraphDatabaseService, IDisposable
     public async Task<bool> AddChunkNodeAsync(string chunkId, string documentId, string content, 
         Dictionary<string, object>? metadata = null, CancellationToken cancellationToken = default)
     {
+        if (_driver is null) return false;
         try
         {
             var session = _driver.AsyncSession();
             try
             {
                 var query = @"
-                    MATCH (d:Document {id: $documentId})
-                    MERGE (c:Chunk { id: $chunkId })
+                    MATCH (d:Document {id: $documentId, tenantId: $tenantId})
+                    MERGE (c:Chunk {id: $chunkId, tenantId: $tenantId})
                     ON CREATE SET c.content = $content,
                                   c.createdAt = $createdAt,
                                   c.metadata = $metadata
@@ -109,6 +103,7 @@ public class Neo4jGraphDatabaseService : IGraphDatabaseService, IDisposable
 
                 var parameters = new Dictionary<string, object>
                 {
+                    ["tenantId"] = _tenant.TenantId.ToString(),
                     ["chunkId"] = chunkId,
                     ["documentId"] = documentId,
                     ["content"] = content,
@@ -137,6 +132,7 @@ public class Neo4jGraphDatabaseService : IGraphDatabaseService, IDisposable
     public async Task<bool> CreateRelationshipAsync(string fromNodeId, string toNodeId, string relationshipType, 
         Dictionary<string, object>? properties = null, CancellationToken cancellationToken = default)
     {
+        if (_driver is null) return false;
         try
         {
             var session = _driver.AsyncSession();
@@ -146,14 +142,15 @@ public class Neo4jGraphDatabaseService : IGraphDatabaseService, IDisposable
                 var allowed = new HashSet<string> { "RELATED_TO", "MENTIONS", "DEPENDS_ON", "CAUSES", "CONTAINS" };
                 var type = allowed.Contains(relationshipType.ToUpperInvariant()) ? relationshipType.ToUpperInvariant() : "RELATED_TO";
                 var query = $@"
-                    MATCH (from {{id: $fromNodeId}})
-                    MATCH (to {{id: $toNodeId}})
+                    MATCH (from {{id: $fromNodeId, tenantId: $tenantId}})
+                    MATCH (to {{id: $toNodeId, tenantId: $tenantId}})
                     MERGE (from)-[r:{type}]->(to)
                     SET r += $properties
                     RETURN r";
 
                 var parameters = new Dictionary<string, object>
                 {
+                    ["tenantId"] = _tenant.TenantId.ToString(),
                     ["fromNodeId"] = fromNodeId,
                     ["toNodeId"] = toNodeId,
                     ["properties"] = properties ?? new Dictionary<string, object>()
@@ -179,19 +176,22 @@ public class Neo4jGraphDatabaseService : IGraphDatabaseService, IDisposable
 
     public async Task<List<GraphNode>> FindRelatedNodesAsync(string nodeId, int maxDepth = 2, CancellationToken cancellationToken = default)
     {
+        if (_driver is null) return [];
         try
         {
             var session = _driver.AsyncSession();
             try
             {
                 var query = @"
-                    MATCH (start {id: $nodeId})
-                    MATCH (start)-[r*1.." + maxDepth + @"]-(related)
+                    MATCH (start {id: $nodeId, tenantId: $tenantId})
+                    MATCH path = (start)-[*1.." + Math.Clamp(maxDepth, 1, 4) + @"]-(related)
+                    WHERE all(n IN nodes(path) WHERE n.tenantId = $tenantId)
                     RETURN DISTINCT related, labels(related) as labels, properties(related) as props
                     LIMIT 50";
 
                 var parameters = new Dictionary<string, object>
                 {
+                    ["tenantId"] = _tenant.TenantId.ToString(),
                     ["nodeId"] = nodeId
                 };
 
@@ -230,6 +230,7 @@ public class Neo4jGraphDatabaseService : IGraphDatabaseService, IDisposable
 
     public async Task<GraphQueryResult> ExecuteCypherQueryAsync(string cypherQuery, Dictionary<string, object>? parameters = null, CancellationToken cancellationToken = default)
     {
+        if (_driver is null) return new GraphQueryResult { Failed = true, Summary = "Neo4j jest wyłączony." };
         var stopwatch = Stopwatch.StartNew();
         
         try
@@ -237,7 +238,9 @@ public class Neo4jGraphDatabaseService : IGraphDatabaseService, IDisposable
             var session = _driver.AsyncSession();
             try
             {
-                var result = await session.RunAsync(cypherQuery, parameters ?? new Dictionary<string, object>());
+                var values = parameters is null ? new Dictionary<string, object>() : new(parameters);
+                values["tenantId"] = _tenant.TenantId.ToString();
+                var result = await session.RunAsync(cypherQuery, values);
                 var records = new List<Dictionary<string, object>>();
                 var columns = new List<string>();
 
@@ -283,23 +286,26 @@ public class Neo4jGraphDatabaseService : IGraphDatabaseService, IDisposable
             return new GraphQueryResult
             {
                 ExecutionTime = stopwatch.Elapsed,
-                Summary = $"Error: {ex.Message}"
+                Summary = "Nie udało się wykonać zapytania.",
+                Failed = true
             };
         }
     }
 
     public async Task<List<DocumentRelationship>> AnalyzeDocumentRelationshipsAsync(string documentId, CancellationToken cancellationToken = default)
     {
+        if (_driver is null) return [];
         try
         {
             var session = _driver.AsyncSession();
             try
             {
                 var query = @"
-                    MATCH (doc1:Document {id: $documentId})
-                    MATCH (doc2:Document)
+                    MATCH (doc1:Document {id: $documentId, tenantId: $tenantId})
+                    MATCH (doc2:Document {tenantId: $tenantId})
                     WHERE doc1 <> doc2
                     OPTIONAL MATCH path = (doc1)-[:CONTAINS]->()-[:RELATED_TO]->()<-[:CONTAINS]-(doc2)
+                    WHERE all(n IN nodes(path) WHERE n.tenantId = $tenantId)
                     WITH doc1, doc2, count(path) as sharedConcepts
                     WHERE sharedConcepts > 0
                     RETURN doc2.id as relatedDocId, 
@@ -311,6 +317,7 @@ public class Neo4jGraphDatabaseService : IGraphDatabaseService, IDisposable
 
                 var parameters = new Dictionary<string, object>
                 {
+                    ["tenantId"] = _tenant.TenantId.ToString(),
                     ["documentId"] = documentId
                 };
 
@@ -346,71 +353,137 @@ public class Neo4jGraphDatabaseService : IGraphDatabaseService, IDisposable
 
     public async Task<bool> BuildKnowledgeGraphAsync(List<Document> documents, CancellationToken cancellationToken = default)
     {
+        if (_driver is null) return false;
+        cancellationToken.ThrowIfCancellationRequested();
+        var organization = _tenant.TenantId;
+        if (documents.Any(doc => doc.Id == Guid.Empty || doc.Chunks.Any(part =>
+            part.Id == Guid.Empty || (part.DocumentId != Guid.Empty && part.DocumentId != doc.Id)))) return false;
+
         try
         {
-            _logger.LogInformation("Rozpoczynanie budowy grafu wiedzy dla {Count} dokumentów", documents.Count);
-
-            // Dodaj wszystkie dokumenty
-            foreach (var document in documents)
+            await using var session = _driver.AsyncSession();
+            foreach (var doc in documents)
             {
-                await AddDocumentNodeAsync(document, cancellationToken);
-                
-                // Dodaj chunki dla każdego dokumentu (symulacja)
-                for (int i = 0; i < 5; i++)
+                if (_tenant.TenantId != organization) return false;
+                var gate = _connection.ImportGate(organization, doc.Id);
+                await gate.WaitAsync(cancellationToken);
+                try
                 {
-                    var chunkId = Guid.NewGuid().ToString();
-                    var chunkContent = document.Content.Length > 200 
-                        ? document.Content.Substring(i * 200, Math.Min(200, document.Content.Length - i * 200))
-                        : document.Content;
-                        
-                    await AddChunkNodeAsync(chunkId, document.Id.ToString(), chunkContent, cancellationToken: cancellationToken);
+                    await ImportDocumentAsync(session, organization, doc, cancellationToken);
+                }
+                finally
+                {
+                    gate.Release();
                 }
             }
-
-            // Twórz relacje między podobnymi dokumentami (prosta heurystyka)
-            for (int i = 0; i < documents.Count; i++)
-            {
-                for (int j = i + 1; j < documents.Count; j++)
-                {
-                    var doc1 = documents[i];
-                    var doc2 = documents[j];
-                    
-                    // Prosta analiza podobieństwa na podstawie tytułów/typów
-                    if (doc1.FileType == doc2.FileType || 
-                        doc1.Title.Split(' ').Any(word => doc2.Title.Contains(word, StringComparison.OrdinalIgnoreCase)))
-                    {
-                        await CreateRelationshipAsync(doc1.Id.ToString(), doc2.Id.ToString(), "RELATED_TO", 
-                            new Dictionary<string, object> { ["similarity"] = 0.7 }, cancellationToken);
-                    }
-                }
-            }
-
-            _logger.LogInformation("Ukończono budowę grafu wiedzy");
             return true;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
-            _logger.LogError(ex, "Błąd podczas budowy grafu wiedzy");
+            _logger.LogError(ex, "Nie udało się dodać dokumentów do grafu");
             return false;
         }
     }
 
+    private static async Task ImportDocumentAsync(IAsyncSession session, Guid organization, Document doc, CancellationToken ct)
+    {
+        const string writeDocument = """
+            MERGE (d:Document {id: $id, tenantId: $tenantId})
+            ON CREATE SET d.createdAt = $createdAt
+            SET d.title = $title, d.content = $content, d.metadata = $metadata,
+                d.fileType = $fileType, d.sourcePath = $sourcePath, d.sourceUnits = $sourceUnits
+            RETURN count(d) AS processed
+            """;
+        const string writeParts = """
+            MATCH (d:Document {id: $id, tenantId: $tenantId})
+            UNWIND $parts AS part
+            MERGE (c:Chunk {id: part.id, tenantId: $tenantId})
+            ON CREATE SET c.createdAt = part.createdAt, c.managedBy = 'rag-index'
+            SET c.content = part.text, c.metadata = part.metadata, c.chunkIndex = part.position,
+                c.startPosition = part.startPosition, c.endPosition = part.endPosition
+            MERGE (d)-[link:CONTAINS]->(c)
+            ON CREATE SET link.managedBy = 'rag-index'
+            SET link.importId = $importId
+            RETURN count(c) AS processed
+            """;
+        // Only retire edges previously created by this importer. Keep manual
+        // additions and nodes still connected to another source or annotation.
+        const string retireParts = """
+            MATCH (d:Document {id:$id, tenantId:$tenantId})-[link:CONTAINS]->(c:Chunk {tenantId:$tenantId})
+            WHERE link.managedBy = 'rag-index' AND link.importId <> $importId
+            DELETE link
+            WITH DISTINCT c
+            WHERE c.managedBy = 'rag-index' AND NOT EXISTS { MATCH (c)--() }
+            DELETE c
+            """;
+
+        var importId = Guid.NewGuid().ToString("N");
+        var id = doc.Id.ToString();
+        var tenantId = organization.ToString();
+        var document = new
+        {
+            id, tenantId, sourceUnits = doc.Content.Length, title = doc.Title, content = doc.Content, metadata = JsonSerializer.Serialize(doc.Metadata),
+            fileType = doc.FileType, sourcePath = doc.SourcePath ?? string.Empty, createdAt = doc.CreatedAt.ToString("O")
+        };
+
+        // A single transaction keeps the source and all of its passages together.
+        // Batch only the parameters, so a failed batch cannot leave half a document.
+        await session.ExecuteWriteAsync(async tx =>
+        {
+            ct.ThrowIfCancellationRequested();
+            await CheckCountAsync(await tx.RunAsync(writeDocument, document), 1);
+            foreach (var batch in doc.Chunks.Chunk(128))
+            {
+                ct.ThrowIfCancellationRequested();
+                var parts = batch.Select(part => PartParameters(doc.Content, part)).ToList();
+                await CheckCountAsync(await tx.RunAsync(writeParts, new { id, tenantId, parts, importId }), parts.Count);
+            }
+            ct.ThrowIfCancellationRequested();
+            var retired = await tx.RunAsync(retireParts, new { id, tenantId, importId });
+            await retired.ConsumeAsync();
+            ct.ThrowIfCancellationRequested();
+        }, config => config.WithTimeout(TimeSpan.FromSeconds(60)));
+    }
+
+    private static async Task CheckCountAsync(IResultCursor cursor, int expected)
+    {
+        var row = await cursor.SingleAsync();
+        if (row["processed"].As<long>() != expected)
+            throw new InvalidDataException("Graph node counts do not match the indexed source.");
+    }
+
+    private static Dictionary<string, object?> PartParameters(string content, TextChunk part)
+    {
+        var located = part.StartPosition >= 0 && part.EndPosition > part.StartPosition &&
+            part.EndPosition <= content.Length && content.AsSpan(part.StartPosition..part.EndPosition).SequenceEqual(part.Content);
+        return new()
+        {
+            ["id"] = part.Id.ToString(), ["text"] = part.Content,
+            ["metadata"] = JsonSerializer.Serialize(part.Metadata), ["position"] = part.ChunkIndex,
+            ["createdAt"] = part.CreatedAt.ToString("O"),
+            ["startPosition"] = located ? part.StartPosition : null,
+            ["endPosition"] = located ? part.EndPosition : null
+        };
+    }
+
     public async Task<GraphStatistics> GetGraphStatisticsAsync(CancellationToken cancellationToken = default)
     {
+        if (_driver is null) return new GraphStatistics();
         try
         {
             var session = _driver.AsyncSession();
             try
             {
                 var query = @"
-                    MATCH (n)
-                    WITH labels(n)[0] as nodeType, count(n) as nodeCount
+                    MATCH (n {tenantId: $tenantId})
+                    WITH coalesce(labels(n)[0], 'Other') as nodeType, count(n) as nodeCount
                     WITH collect({type: nodeType, count: nodeCount}) as nodeCounts
-                    MATCH ()-[r]->()
+                    OPTIONAL MATCH ({tenantId: $tenantId})-[r]->({tenantId: $tenantId})
                     WITH nodeCounts, type(r) as relType, count(r) as relCount
-                    RETURN nodeCounts, collect({type: relType, count: relCount}) as relCounts";
+                    RETURN nodeCounts, collect(CASE WHEN relType IS NOT NULL
+                        THEN {type: relType, count: relCount} END) as relCounts";
 
-                var result = await session.RunAsync(query);
+                var result = await session.RunAsync(query, new { tenantId = _tenant.TenantId.ToString() });
                 var stats = new GraphStatistics();
 
                 if (await result.FetchAsync())
@@ -447,6 +520,7 @@ public class Neo4jGraphDatabaseService : IGraphDatabaseService, IDisposable
                 _logger.LogDebug("Pobrano statystyki grafu: {Nodes} węzłów, {Relationships} relacji", 
                     stats.TotalNodes, stats.TotalRelationships);
 
+                stats.Loaded = true;
                 return stats;
             }
             finally
@@ -463,6 +537,7 @@ public class Neo4jGraphDatabaseService : IGraphDatabaseService, IDisposable
 
     public async Task<bool> TestConnectionAsync(CancellationToken cancellationToken = default)
     {
+        if (_driver is null) return false;
         try
         {
             var session = _driver.AsyncSession();
@@ -488,12 +563,15 @@ public class Neo4jGraphDatabaseService : IGraphDatabaseService, IDisposable
 
     public async Task<bool> ClearGraphAsync(CancellationToken cancellationToken = default)
     {
+        if (_driver is null) return false;
         try
         {
             var session = _driver.AsyncSession();
             try
             {
-                await session.RunAsync("MATCH (n) DETACH DELETE n");
+                var result = await session.RunAsync("MATCH (n {tenantId: $tenantId}) DETACH DELETE n",
+                    new { tenantId = _tenant.TenantId.ToString() });
+                await result.ConsumeAsync();
                 
                 _logger.LogInformation("Wyczyszczono graf Neo4j");
                 return true;
@@ -510,76 +588,36 @@ public class Neo4jGraphDatabaseService : IGraphDatabaseService, IDisposable
         }
     }
 
-    public async Task<int> DeleteDocumentAsync(string documentId, CancellationToken cancellationToken = default)
-    {
-        try
-        {
-            var session = _driver.AsyncSession();
-            try
-            {
-                var query = @"
-                    MATCH (d:Document {id: $id})
-                    OPTIONAL MATCH (d)-[r]-()
-                    WITH d, collect(r) AS rels
-                    FOREACH (r IN rels | DELETE r)
-                    DETACH DELETE d
-                    RETURN 1 as deleted";
-
-                var result = await session.RunAsync(query, new Dictionary<string, object> { ["id"] = documentId });
-                var ok = await result.FetchAsync();
-                return ok ? 1 : 0;
-            }
-            finally
-            {
-                await session.CloseAsync();
-            }
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Błąd podczas usuwania dokumentu z grafu: {DocumentId}", documentId);
-            return 0;
-        }
-    }
+    public async Task<int> DeleteDocumentAsync(string documentId, CancellationToken cancellationToken = default) =>
+        await DeleteDocumentsAsync([documentId], cancellationToken);
 
     public async Task<int> DeleteDocumentsAsync(IEnumerable<string> documentIds, CancellationToken cancellationToken = default)
     {
+        if (_driver is null) return 0;
+        var ids = documentIds.Distinct().ToArray();
+        if (ids.Length == 0) return 0;
+        var tenantId = _tenant.TenantId.ToString();
+        cancellationToken.ThrowIfCancellationRequested();
         try
         {
-            var ids = documentIds.Distinct().ToArray();
-            if (ids.Length == 0) return 0;
-            var session = _driver.AsyncSession();
-            try
-            {
-                var query = @"
-                    UNWIND $ids AS did
-                    MATCH (d:Document {id: did})
-                    OPTIONAL MATCH (d)-[r]-()
-                    WITH d, collect(r) AS rels
-                    FOREACH (r IN rels | DELETE r)
-                    DETACH DELETE d
-                    RETURN count(*) as deletedCount";
-
-                var result = await session.RunAsync(query, new Dictionary<string, object> { ["ids"] = ids });
-                if (await result.FetchAsync())
-                {
-                    return  ids.Length; // best‑effort
-                }
-                return 0;
-            }
-            finally
-            {
-                await session.CloseAsync();
-            }
+            await using var session = _driver.AsyncSession();
+            var cursor = await session.RunAsync("""
+                MATCH (d:Document {tenantId: $tenantId}) WHERE d.id IN $ids
+                OPTIONAL MATCH (d)-[:CONTAINS]->(part:Chunk {tenantId: $tenantId})
+                WITH collect(DISTINCT d) AS docs, collect(DISTINCT part) AS parts
+                WITH docs, [c IN parts WHERE NOT EXISTS {
+                    MATCH (other:Document)-[:CONTAINS]->(c) WHERE NOT other IN docs
+                }] AS exclusive
+                FOREACH (c IN exclusive | DETACH DELETE c)
+                FOREACH (d IN docs | DETACH DELETE d)
+                RETURN size(docs) AS removed
+                """, new { tenantId, ids });
+            return (await cursor.SingleAsync())["removed"].As<int>();
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            _logger.LogError(ex, "Błąd podczas batch usuwania dokumentów z grafu");
+            _logger.LogError(ex, "Nie udało się odłączyć dokumentów od grafu");
             return 0;
         }
-    }
-
-    public void Dispose()
-    {
-        _driver?.Dispose();
     }
 }
