@@ -6,7 +6,13 @@ Repozytorium zawiera dwa niezależne interfejsy. Narzędzie do podziału tekstu 
 
 ## Tylko przeglądarka
 
-Zainstaluj SDK .NET 11. W katalogu głównym projektu uruchom polecenie.
+Zainstaluj SDK .NET 11. Poniższe dwa polecenia pobierają wersję zawierającą narzędzie i przechodzą do jej katalogu. Pomiń je, jeśli masz już tę wersję kodu.
+
+`git clone --branch codex/portfolio https://github.com/DamianTarnowski/RAGAdminPanel.git`
+
+`cd RAGAdminPanel`
+
+W katalogu głównym projektu uruchom polecenie.
 
 `dotnet run --project tools/FragmentLab --launch-profile demo`
 

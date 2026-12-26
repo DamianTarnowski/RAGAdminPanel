@@ -6,11 +6,11 @@ Trace a search result back to its exact place in a document. The application sto
 
 ## Try the splitter without a server account
 
-The browser tool runs the same C# code as the importer. With the .NET 11 SDK, run this from the repository root.
+The browser tool runs the same C# code as the importer. Use the .NET 11 SDK and a checkout of `codex/portfolio`. The setup guide below includes the clone command. From the repository root, run the following command.
 
 `dotnet run --project tools/FragmentLab --launch-profile demo`
 
-[Open the English demo on localhost:51842](http://localhost:51842/?lang=en)
+[Open the English demo on localhost:51842](http://localhost:51842/?lang=en) · [Source setup](CONTRIBUTING.md#try-a-change-without-a-database)
 
 No database, model, key or cloud account is required for this tool. Once it loads, your text stays in the browser tab. Try a UTF-8 text or Markdown file, or start with the supplied field notes.
 
@@ -51,4 +51,4 @@ The administration panel and the in-depth guides are in Polish. It uses Blazor I
 
 [![Three documents, four passages and four links. Two green bars mark overlapping ranges in a river log.](docs/images/graph.png)](docs/GRAPH.md)
 
-[Start the panel](docs/START.md) · [Read the architecture notes](docs/SOURCE_RANGES.md) · [Run the tests](docs/TESTS.md)
+[Start the panel](docs/START.md) · [Read the architecture notes](docs/SOURCE_RANGES.md) · [Run the tests](docs/TESTS.md) · [Contributing](CONTRIBUTING.md)

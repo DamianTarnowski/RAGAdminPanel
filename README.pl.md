@@ -6,11 +6,11 @@ Znajdź w dokumencie dokładne miejsce, z którego pochodzi wynik wyszukiwania. 
 
 ## Wypróbuj podział tekstu bez konta
 
-Narzędzie w przeglądarce używa tego samego kodu C# co importer. Zainstaluj SDK .NET 11 i w katalogu głównym projektu uruchom polecenie.
+Narzędzie w przeglądarce używa tego samego kodu C# co importer. Zainstaluj SDK .NET 11 i pobierz gałąź `codex/portfolio`. W katalogu głównym projektu uruchom polecenie.
 
 `dotnet run --project tools/FragmentLab --launch-profile demo`
 
-[Otwórz polską wersję na localhost:51842](http://localhost:51842/?lang=pl)
+[Otwórz polską wersję na localhost:51842](http://localhost:51842/?lang=pl) · [Jak pobrać kod](docs/START.md#tylko-przeglądarka)
 
 Do tej próby nie potrzebujesz bazy, modelu, klucza ani konta w chmurze. Po załadowaniu aplikacji tekst pozostaje w karcie przeglądarki. Użyj wbudowanych notatek terenowych albo otwórz plik TXT lub Markdown w kodowaniu UTF-8.
 
@@ -51,4 +51,4 @@ Panel administracyjny działa w trybie Blazor Interactive Server z MudBlazor, EF
 
 [![Trzy dokumenty, cztery fragmenty i cztery relacje. Zielone paski pokazują część wspólną fragmentów dziennika.](docs/images/graph.png)](docs/GRAPH.md)
 
-[Uruchom panel](docs/START.md) · [Zobacz architekturę](docs/SOURCE_RANGES.md) · [Powtórz testy](docs/TESTS.md)
+[Uruchom panel](docs/START.md) · [Zobacz architekturę](docs/SOURCE_RANGES.md) · [Powtórz testy](docs/TESTS.md) · [Współpraca (EN)](CONTRIBUTING.md)
